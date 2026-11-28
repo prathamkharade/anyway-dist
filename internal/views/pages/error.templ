@@ -1,0 +1,26 @@
+package pages
+
+import (
+	"strconv"
+
+	"app/internal/i18n"
+	"app/internal/views/components"
+	"app/internal/views/layouts"
+)
+
+templ Error(code int, msg string) {
+	@layouts.Base() {
+		<div class="text-center py-16">
+			<p class="text-sm font-semibold text-brand-600">{ strconv.Itoa(code) }</p>
+			<h1 class="text-2xl font-bold mt-2">{ msg }</h1>
+			<div class="mt-8 flex flex-col sm:flex-row gap-2 justify-center">
+				@components.LinkButton("/", "secondary") {
+					{ i18n.T(ctx, "err.back") }
+				}
+				@components.LinkButton("/categories", "primary") {
+					{ i18n.T(ctx, "nav.categories") }
+				}
+			</div>
+		</div>
+	}
+}

@@ -1,0 +1,13 @@
+# Files NOT uploaded to Cloud Build (`make deploy`). Never upload secrets.
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+bin/
+tmp/
+data/
+e2e/node_modules/
+e2e/test-results/
+loadtest/
+*.exe

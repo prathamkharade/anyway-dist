@@ -1,0 +1,45 @@
+name: backup
+
+# Daily encrypted off-site backup of the Neon database to a PRIVATE Cloudflare R2 bucket.
+# Free: GitHub Actions minutes + R2 free tier. Neon's own restore window on the free plan is short,
+# so this is your real safety net. Restore: docs/hosting.md → "Backups and restore".
+#
+# Repository → Settings → Secrets and variables → Actions → secrets:
+#   NEON_BACKUP_URL     Neon DIRECT connection string (same as DATABASE_URL)
+#   BACKUP_PASSPHRASE   long random string, also stored in your password manager
+#   R2_ACCOUNT_ID, R2_BACKUP_ACCESS_KEY, R2_BACKUP_SECRET_KEY, R2_BACKUP_BUCKET
+on:
+  schedule:
+    - cron: "30 21 * * *"   # 03:00 IST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install PostgreSQL 18 client
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-18
+      - name: Dump, encrypt, upload
+        env:
+          DB: ${{ secrets.NEON_BACKUP_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_BACKUP_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_BACKUP_SECRET_KEY }}
+          AWS_DEFAULT_REGION: auto
+          ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          BUCKET: ${{ secrets.R2_BACKUP_BUCKET }}
+        run: |
+          set -euo pipefail
+          f="db-$(date -u +%Y%m%dT%H%M%SZ).dump.enc"
+          /usr/lib/postgresql/18/bin/pg_dump "$DB" -Fc --no-owner \
+            | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:BACKUP_PASSPHRASE -out "$f"
+          test -s "$f"
+          aws s3 cp "$f" "s3://$BUCKET/db/$f" --endpoint-url "$ENDPOINT"
+          echo "uploaded $f ($(du -h "$f" | cut -f1))"

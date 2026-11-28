@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env: { POSTGRES_USER: app, POSTGRES_PASSWORD: app, POSTGRES_DB: app_test }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U app" --health-interval 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: { go-version-file: go.mod }
+      - name: Tailwind CLI
+        run: |
+          mkdir -p bin
+          curl -fsSL -o bin/tailwindcss https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.5/tailwindcss-linux-x64
+          chmod +x bin/tailwindcss
+      - name: Media tools (for media pipeline tests)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: make generate
+      - run: make lint
+      - name: Unit + integration tests
+        env:
+          TEST_DATABASE_URL: postgres://app:app@localhost:5432/app_test?sslmode=disable
+        run: go test -count=1 -race -tags=integration ./...
+
+
+# Deploys are done with `make deploy` (Cloud Build → Cloud Run), see docs/hosting.md.

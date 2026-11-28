@@ -1,0 +1,741 @@
+package shop
+
+import (
+	"strings"
+
+	"app/internal/listing"
+	"app/internal/media"
+	"app/internal/validate"
+	"app/internal/views/components"
+	"app/internal/views/layouts"
+)
+
+templ stat(label, value, href string) {
+	<a href={ templ.SafeURL(href) } class="card hover:border-brand-500 block">
+		<p class="text-sm text-muted">{ label }</p>
+		<p class="text-2xl font-bold">{ value }</p>
+	</a>
+}
+
+templ AdminDashboard(d Dashboard) {
+	@layouts.Base() {
+		@components.PageHeader("Dashboard", "Call new orders and callback requests first – every call is a chance to sell more.") {
+			@components.LinkButton("/admin/products/new", "primary") {
+				New product
+			}
+		}
+		<div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+			@stat("New orders – call now", itoa(d.Orders["new"]), "/admin/orders?status=new")
+			@stat("Callback requests", itoa(d.Orders["callbacks"]), "/admin/callbacks")
+			@stat("Low / out of stock", itoa(d.Stock["low"]+d.Stock["out_of_stock"]), "/admin/products?stock=low&stock=out_of_stock")
+			@stat("Customers", itoa(d.Orders["customers"]), "/admin/customers")
+		</div>
+		<div class="grid lg:grid-cols-2 gap-6">
+			<section class="card p-0 overflow-x-auto" aria-labelledby="d-orders">
+				<h2 id="d-orders" class="font-semibold p-4 pb-2">Orders waiting for your call</h2>
+				if len(d.Recent) == 0 {
+					<p class="px-4 pb-4 text-muted">Nothing waiting.</p>
+				} else {
+					@orderTable(d.Recent)
+				}
+			</section>
+			<section class="card p-0 overflow-x-auto" aria-labelledby="d-cb">
+				<h2 id="d-cb" class="font-semibold p-4 pb-2">Callback requests</h2>
+				if len(d.Callbacks) == 0 {
+					<p class="px-4 pb-4 text-muted">No open requests.</p>
+				} else {
+					@callbackTable(d.Callbacks)
+				}
+			</section>
+		</div>
+		<p class="mt-6 text-sm text-muted"><a href="/admin/poster" class="underline">Print a shop-counter poster</a> to bring walk-in customers to the website and WhatsApp.</p>
+	}
+}
+
+// --- products & inventory --------------------------------------------------------------
+templ AdminProductsPage(v AdminProductsView) {
+	@layouts.Base() {
+		@components.PageHeader("Products & stock", "Stock levels are visible only to admins. Change them inline – they save immediately.") {
+			@components.LinkButton("/admin/products/new", "primary") {
+				New product
+			}
+		}
+		@components.ListControls("/admin/products", "#results", v.Page.Params) {
+			@components.FilterSelect(listing.Filter{Param: "stock", Label: "Stock", Values: StockStatuses}, v.Page.Params)
+			<div class="field">
+				<label for="flt-brand" class="label">Brand</label>
+				<select id="flt-brand" name="brand" class="input">
+					<option value="">All</option>
+					for _, b := range v.Brands {
+						<option value={ b.ID } selected?={ v.Page.Params.Has("brand", b.ID) }>{ b.Name }</option>
+					}
+				</select>
+			</div>
+			<div class="field">
+				<label for="flt-cat" class="label">Category</label>
+				<select id="flt-cat" name="cat" class="input">
+					<option value="">All</option>
+					for _, c := range v.Cats {
+						<option value={ c.ID } selected?={ v.Page.Params.Has("cat", c.ID) }>{ c.Name }</option>
+					}
+				</select>
+			</div>
+			@components.SortSelect([][2]string{{"updated", "Recently updated"}, {"name", "Name"}, {"stock", "Lowest stock"}, {"views", "Most viewed"}}, v.Page.Params.Sort)
+		}
+		@AdminProductResults(v)
+	}
+}
+
+templ AdminProductResults(v AdminProductsView) {
+	<div id="results" aria-live="polite">
+		if len(v.Page.Items) == 0 {
+			@components.EmptyState("No products", "Add your first product or clear the filters.") {
+				@components.LinkButton("/admin/products/new", "primary") {
+					New product
+				}
+			}
+		} else {
+			<div class="card p-0 overflow-x-auto">
+				<table class="table">
+					<thead>
+						<tr>
+							<th scope="col">Product</th>
+							<th scope="col">Price</th>
+							<th scope="col">Inventory (saves on change)</th>
+							<th scope="col" class="hidden md:table-cell">In open orders</th>
+							<th scope="col"><span class="sr-only">Actions</span></th>
+						</tr>
+					</thead>
+					<tbody>
+						for _, r := range v.Page.Items {
+							<tr id={ "prow-" + r.ID }>
+								<td class="min-w-56">
+									<div class="flex items-center gap-3">
+										<div class="w-12 shrink-0">
+											@Photo(pic(v.Pics, r.Photo), "", "48px", false)
+										</div>
+										<div>
+											<a href={ templ.SafeURL("/admin/products/" + r.ID) } class="font-medium hover:underline line-clamp-2">{ r.Name }</a>
+											<p class="text-xs text-muted">{ r.Brand } · { r.Category } · { itoa(r.Views) } views</p>
+											if !r.Active {
+												@components.Badge("hidden", "neutral")
+											}
+										</div>
+									</div>
+								</td>
+								<td class="whitespace-nowrap">{ INR(r.Price) }</td>
+								<td>
+									<form class="flex flex-wrap gap-2 items-center" hx-post={ "/admin/products/" + r.ID + "/stock" } hx-trigger="change" hx-swap="none">
+										<label for={ "st-" + r.ID } class="sr-only">Stock status</label>
+										<select id={ "st-" + r.ID } name="stock_status" class="input w-auto py-1">
+											for _, s := range StockStatuses {
+												<option value={ s } selected?={ s == r.StockStatus }>{ stockLabel(s) }</option>
+											}
+										</select>
+										<label for={ "sq-" + r.ID } class="sr-only">Quantity</label>
+										<input id={ "sq-" + r.ID } name="stock_qty" type="number" min="0" value={ itoa(r.StockQty) } class="input w-20 py-1" inputmode="numeric"/>
+										<label for={ "sn-" + r.ID } class="sr-only">Stock note</label>
+										<input id={ "sn-" + r.ID } name="stock_note" value={ r.StockNote } class="input w-36 py-1" placeholder="Note (supplier, rack…)" maxlength="500"/>
+									</form>
+								</td>
+								<td class="hidden md:table-cell">
+									if r.Ordered > 0 {
+										@components.Badge(itoa(r.Ordered)+" units", "warning")
+									} else {
+										<span class="text-muted">–</span>
+									}
+								</td>
+								<td class="text-right whitespace-nowrap">
+									<a href={ templ.SafeURL("/p/" + r.ID) } class="btn btn-ghost" target="_blank" rel="noopener">View</a>
+									<button type="button" class="btn btn-ghost text-danger" hx-post={ "/admin/products/" + r.ID + "/delete" } hx-vals={ `{"from":"list"}` } hx-target={ "#prow-" + r.ID } hx-swap="outerHTML" hx-confirm="Delete this product? Past orders keep their copy.">Delete</button>
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+			@components.Pagination(v.Page.Pager("/admin/products"), "#results")
+		}
+	</div>
+}
+
+templ AdminProductForm(f ProductForm) {
+	@layouts.Base() {
+		<div class="max-w-3xl">
+			@components.Breadcrumbs([][2]string{{"Products", "/admin/products"}, {formTitle(f.ID, "product"), ""}})
+			@components.PageHeader(formTitle(f.ID, "product"), "Only the original price may be left empty.")
+			if len(f.Errors) > 0 {
+				<div class="mb-4">
+					@components.Alert("error", "Please fix the highlighted fields.")
+				</div>
+			}
+			<form method="post" action={ templ.SafeURL(formAction("/admin/products", f.ID)) } enctype="multipart/form-data" class="flex flex-col gap-5" x-data="catSub">
+				<section class="card flex flex-col gap-4">
+					<h2 class="font-semibold">Classification</h2>
+					@searchSelect("brand_id", "Brand", "Type to search brands…", f.BrandID, f.Brands, f.Errors.Get("brand_id"), "")
+					<div class="grid sm:grid-cols-2 gap-4">
+						<div class="field">
+							<label for="f-category_id" class="label">Category <span class="text-danger" aria-hidden="true">*</span></label>
+							<select id="f-category_id" name="category_id" class="input" x-ref="cat" x-on:change="sync" required aria-describedby="f-category_id-desc">
+								<option value="">Choose…</option>
+								for _, c := range f.Cats {
+									<option value={ c.ID } selected?={ c.ID == f.CategoryID }>{ c.Name }</option>
+								}
+							</select>
+							<p id="f-category_id-desc" class="text-sm text-danger mt-1">{ f.Errors.Get("category_id") }</p>
+						</div>
+						<div class="field">
+							<label for="f-subcategory_id" class="label">Subcategory <span class="text-danger" aria-hidden="true">*</span></label>
+							<select id="f-subcategory_id" name="subcategory_id" class="input" x-ref="sub" required x-bind:disabled="noCat" aria-describedby="f-subcategory_id-desc">
+								<option value="">Choose a category first…</option>
+								for _, s := range f.Subs {
+									<option value={ s.ID } data-cat={ s.CategoryID } selected?={ s.ID == f.SubcategoryID }>{ s.Name }</option>
+								}
+							</select>
+							<p id="f-subcategory_id-desc" class="text-sm text-danger mt-1">{ f.Errors.Get("subcategory_id") }</p>
+						</div>
+					</div>
+					<p class="text-sm text-muted">Missing something? <a href="/admin/t/brands/new" class="underline" target="_blank">Add brand</a> · <a href="/admin/t/categories/new" class="underline" target="_blank">Add category</a> · <a href="/admin/t/subcategories/new" class="underline" target="_blank">Add subcategory</a> (opens a new tab, then reload this page).</p>
+				</section>
+				<section class="card flex flex-col gap-4">
+					<h2 class="font-semibold">Details</h2>
+					@components.TextArea(components.FieldProps{Label: "Name", Name: "name", Value: f.Name, Error: f.Errors.Get("name"), Required: true, Hint: "Up to 300 characters. Cards show the first two lines, the product page shows all of it.", Attrs: templ.Attributes{"maxlength": "300"}}, "2")
+					<div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+						@components.Field(components.FieldProps{Label: "Price (₹)", Name: "price", Value: f.Price, Error: f.Errors.Get("price"), Required: true, Attrs: templ.Attributes{"inputmode": "decimal"}})
+						@components.Field(components.FieldProps{Label: "Original price / MRP (₹, optional)", Name: "original", Value: f.Original, Error: f.Errors.Get("original"), Hint: "Shown struck-through.", Attrs: templ.Attributes{"inputmode": "decimal"}})
+						@components.Field(components.FieldProps{Label: "Unit (pieces per price)", Name: "unit", Type: "number", Value: f.Unit, Error: f.Errors.Get("unit"), Required: true, Attrs: templ.Attributes{"min": "1", "inputmode": "numeric"}})
+					</div>
+					@components.TextArea(components.FieldProps{Label: "Description", Name: "description", Value: f.Desc, Error: f.Errors.Get("description"), Hint: "Any text: paragraphs, points (start lines with • or -), or both. Line breaks are kept.", Attrs: templ.Attributes{"maxlength": "20000"}}, "10")
+					@components.Checkbox("active", "Visible on the website", f.Active, nil)
+				</section>
+				<section class="card flex flex-col gap-4">
+					<h2 class="font-semibold">Photos</h2>
+					if len(f.Photos) > 0 {
+						<fieldset>
+							<legend class="text-sm text-muted mb-2">The cover photo is shown in lists. Tick "remove" to delete a photo from this product.</legend>
+							<ul class="grid grid-cols-3 sm:grid-cols-5 gap-3">
+								for i, id := range f.Photos {
+									<li class="flex flex-col gap-1 text-sm">
+										<input type="hidden" name="photos" value={ id }/>
+										@adminPhoto(f.Pics[id])
+										<label class="flex items-center gap-1"><input type="radio" name="cover" value={ id } checked?={ i == 0 }/> Cover</label>
+										<label class="flex items-center gap-1"><input type="checkbox" name={ "remove_" + id }/> Remove</label>
+									</li>
+								}
+							</ul>
+						</fieldset>
+					}
+					<div class="field">
+						<label for="f-new_photos" class="label">Add photos</label>
+						<input id="f-new_photos" type="file" name="new_photos" accept="image/*" multiple class="input" aria-describedby="f-new_photos-desc"/>
+						<p id="f-new_photos-desc" class={ "text-sm mt-1", templ.KV("text-danger", f.Errors.Get("new_photos") != ""), templ.KV("text-muted", f.Errors.Get("new_photos") == "") }>
+							if f.Errors.Get("new_photos") != "" {
+								{ f.Errors.Get("new_photos") }
+							} else {
+								Choose several at once. Photos are compressed automatically (up to 12).
+							}
+						</p>
+					</div>
+				</section>
+				<section class="card flex flex-col gap-4">
+					<h2 class="font-semibold">Inventory <span class="text-sm font-normal text-muted">(admin only – never shown to customers)</span></h2>
+					<div class="grid sm:grid-cols-3 gap-4">
+						@components.Select(components.FieldProps{Label: "Stock status", Name: "stock_status", Value: f.StockStatus, Error: f.Errors.Get("stock_status")}, stockOptions())
+						@components.Field(components.FieldProps{Label: "Quantity in stock", Name: "stock_qty", Type: "number", Value: f.StockQty, Error: f.Errors.Get("stock_qty"), Attrs: templ.Attributes{"min": "0", "inputmode": "numeric"}})
+						@components.Field(components.FieldProps{Label: "Internal note", Name: "stock_note", Value: f.StockNote, Error: f.Errors.Get("stock_note"), Placeholder: "Supplier, rack, reorder level…", Attrs: templ.Attributes{"maxlength": "500"}})
+					</div>
+				</section>
+				<div class="flex flex-wrap gap-2">
+					<button type="submit" class="btn btn-primary btn-lg">Save</button>
+					if f.ID == "" {
+						<button type="submit" name="then" value="new" class="btn btn-secondary btn-lg">Save and add another</button>
+					}
+					<a href="/admin/products" class="btn btn-ghost btn-lg">Cancel</a>
+				</div>
+			</form>
+			if f.ID != "" {
+				<form method="post" action={ templ.SafeURL("/admin/products/" + f.ID + "/delete") } class="mt-8" hx-confirm="Delete this product? Past orders keep their copy of name and price.">
+					<button type="submit" class="btn btn-danger">Delete product</button>
+				</form>
+			}
+		</div>
+	}
+}
+
+templ adminPhoto(m *media.Media) {
+	if m == nil {
+		<div class="thumb grid place-items-center text-xs text-muted">missing</div>
+	} else if m.Status == "pending" {
+		<div class="thumb grid place-items-center text-xs text-muted">optimising…</div>
+	} else if m.Status == "failed" {
+		<div class="thumb grid place-items-center text-xs text-danger">failed</div>
+	} else {
+		<img src={ m.URL(smallest(m)) } alt="" class="thumb" loading="lazy"/>
+	}
+}
+
+// searchSelect is a native <select> plus a filter box (Alpine "pick"): works without JS, fast with it.
+templ searchSelect(name, label, placeholder, value string, opts []Term, errMsg, emptyLabel string) {
+	<div class="field" x-data="pick">
+		<label for={ "f-" + name } class="label">{ label } <span class="text-danger" aria-hidden="true">*</span></label>
+		<input type="search" class="input" placeholder={ placeholder } x-on:input="filter" aria-label={ "Search " + strings.ToLower(label) } autocomplete="off"/>
+		<select id={ "f-" + name } name={ name } class="input" x-ref="select" required size="6" aria-describedby={ "f-" + name + "-desc" }>
+			<option value="">{ orChoose(emptyLabel) }</option>
+			for _, o := range opts {
+				<option value={ o.ID } selected?={ o.ID == value }>{ o.Name }</option>
+			}
+		</select>
+		<p id={ "f-" + name + "-desc" } class="text-sm text-danger mt-1">{ errMsg }</p>
+	</div>
+}
+
+// --- brands / categories / subcategories ----------------------------------------------------
+templ AdminTerms(table string, list, cats []Term, pics map[string]*media.Media) {
+	@layouts.Base() {
+		@components.PageHeader(tableTitle(table), "Name + photo. Hindi and Marathi names are optional – customers see them when they switch language.") {
+			@components.LinkButton("/admin/t/"+table+"/new", "primary") {
+				New { singular(table) }
+			}
+		}
+		<div x-data="filterList">
+			<div class="mb-4 max-w-md">
+				<label for="t-filter" class="label">Search</label>
+				<input id="t-filter" type="search" class="input mt-1" x-on:input="filter" autocomplete="off"/>
+			</div>
+			if len(list) == 0 {
+				@components.EmptyState("Nothing yet", "Add the first "+singular(table)+".") {
+					@components.LinkButton("/admin/t/"+table+"/new", "primary") {
+						New { singular(table) }
+					}
+				}
+			} else {
+				<div class="card p-0 overflow-x-auto">
+					<table class="table">
+						<thead>
+							<tr>
+								<th scope="col">Name</th>
+								if table == Subcategories {
+									<th scope="col">Category</th>
+								}
+								<th scope="col">Products</th>
+								<th scope="col"><span class="sr-only">Actions</span></th>
+							</tr>
+						</thead>
+						<tbody>
+							for _, t := range list {
+								<tr data-name={ lowerAll(t.Name, t.NameHI, t.NameMR, catName(cats, t.CategoryID)) }>
+									<td>
+										<div class="flex items-center gap-3">
+											<div class="w-10 shrink-0">
+												@Photo(pic(pics, t.PhotoID), "", "40px", false)
+											</div>
+											<div>
+												<a href={ templ.SafeURL("/admin/t/" + table + "/" + t.ID) } class="font-medium hover:underline">{ t.Name }</a>
+												if t.NameHI != "" || t.NameMR != "" {
+													<p class="text-xs text-muted">{ t.NameHI } { t.NameMR }</p>
+												}
+											</div>
+										</div>
+									</td>
+									if table == Subcategories {
+										<td>{ catName(cats, t.CategoryID) }</td>
+									}
+									<td>{ itoa(t.Products) }</td>
+									<td class="text-right whitespace-nowrap">
+										<a href={ templ.SafeURL("/admin/t/" + table + "/" + t.ID) } class="btn btn-ghost">Edit</a>
+										<a href={ templ.SafeURL("/admin/t/" + table + "/" + t.ID + "/delete") } class="btn btn-ghost text-danger">Delete</a>
+									</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				</div>
+			}
+		</div>
+	}
+}
+
+templ AdminTermForm(f TermForm) {
+	@layouts.Base() {
+		<div class="max-w-xl">
+			@components.Breadcrumbs([][2]string{{tableTitle(f.Table), "/admin/t/" + f.Table}, {formTitle(f.Term.ID, singular(f.Table)), ""}})
+			@components.PageHeader(formTitle(f.Term.ID, singular(f.Table)), "")
+			if f.Affected > 0 {
+				<div class="mb-4">
+					@components.Alert("warning", "Heads up: "+itoa(f.Affected)+" products use this "+singular(f.Table)+". Changes here appear on all of them.")
+				</div>
+			}
+			<form method="post" action={ templ.SafeURL(formAction("/admin/t/"+f.Table, f.Term.ID)) } enctype="multipart/form-data" class="card flex flex-col gap-4">
+				if f.Table == Subcategories {
+					@components.Select(components.FieldProps{Label: "Category", Name: "category_id", Value: f.Term.CategoryID, Error: f.Errors.Get("category_id"), Hint: moveHint(f.Affected)}, catOptions(f.Cats))
+				}
+				@components.Field(components.FieldProps{Label: "Name", Name: "name", Value: f.Term.Name, Error: f.Errors.Get("name"), Required: true, Attrs: templ.Attributes{"maxlength": "120", "autofocus": true}})
+				<div class="grid sm:grid-cols-2 gap-4">
+					@components.Field(components.FieldProps{Label: "Name in Hindi (optional)", Name: "name_hi", Value: f.Term.NameHI, Error: f.Errors.Get("name_hi"), Attrs: templ.Attributes{"maxlength": "120", "lang": "hi"}})
+					@components.Field(components.FieldProps{Label: "Name in Marathi (optional)", Name: "name_mr", Value: f.Term.NameMR, Error: f.Errors.Get("name_mr"), Attrs: templ.Attributes{"maxlength": "120", "lang": "mr"}})
+				</div>
+				if f.Photo != nil {
+					<div class="flex items-center gap-3">
+						<div class="w-20">
+							@adminPhoto(f.Photo)
+						</div>
+						@components.Checkbox("remove_photo", "Remove photo", false, nil)
+					</div>
+				}
+				<div class="field">
+					<label for="f-photo" class="label">Photo</label>
+					<input id="f-photo" type="file" name="photo" accept="image/*" class="input"/>
+					if f.Errors.Get("photo") != "" {
+						<p class="text-sm text-danger mt-1">{ f.Errors.Get("photo") }</p>
+					}
+				</div>
+				<div class="flex gap-2">
+					if f.Affected > 0 {
+						<button type="submit" class="btn btn-primary" hx-confirm={ "This updates " + itoa(f.Affected) + " products. Continue?" }>Save</button>
+					} else {
+						<button type="submit" class="btn btn-primary">Save</button>
+					}
+					<a href={ templ.SafeURL("/admin/t/" + f.Table) } class="btn btn-ghost">Cancel</a>
+				</div>
+			</form>
+			if f.Term.ID != "" {
+				<a href={ templ.SafeURL("/admin/t/" + f.Table + "/" + f.Term.ID + "/delete") } class="btn btn-danger mt-6">Delete { singular(f.Table) }…</a>
+			}
+		</div>
+	}
+}
+
+templ AdminTermDelete(v TermDeleteView) {
+	@layouts.Base() {
+		<div class="max-w-xl">
+			@components.Breadcrumbs([][2]string{{tableTitle(v.Table), "/admin/t/" + v.Table}, {"Delete " + v.Term.Name, ""}})
+			@components.PageHeader("Delete “"+v.Term.Name+"”", "")
+			if v.Error != "" {
+				<div class="mb-4">
+					@components.Alert("error", v.Error)
+				</div>
+			}
+			<form method="post" action={ templ.SafeURL("/admin/t/" + v.Table + "/" + v.Term.ID + "/delete") } class="card flex flex-col gap-4" x-data="catSub">
+				if v.Affected == 0 {
+					<p>No products use this { singular(v.Table) }. It can be deleted safely.</p>
+					if v.Table == Categories {
+						<p class="text-sm text-muted">Its subcategories are deleted with it.</p>
+					}
+				} else {
+					@components.Alert("warning", itoa(v.Affected)+" products use this "+singular(v.Table)+". Choose where they move first – nothing is deleted until you confirm.")
+					if v.Table == Brands {
+						@searchSelect("replace", "Move products to brand", "Type to search brands…", "", v.Others, "", "")
+					}
+					if v.Table == Subcategories {
+						<div class="field">
+							<label for="f-replace" class="label">Move products to subcategory</label>
+							<select id="f-replace" name="replace" class="input" required>
+								<option value="">Choose…</option>
+								for _, s := range v.Others {
+									<option value={ s.ID }>{ catName(v.Cats, s.CategoryID) } › { s.Name }</option>
+								}
+							</select>
+						</div>
+					}
+					if v.Table == Categories {
+						<div class="field">
+							<label for="f-replace" class="label">Move products to category</label>
+							<select id="f-replace" name="replace" class="input" x-ref="cat" x-on:change="sync" required>
+								<option value="">Choose…</option>
+								for _, c := range v.Cats {
+									<option value={ c.ID }>{ c.Name }</option>
+								}
+							</select>
+						</div>
+						<div class="field">
+							<label for="f-replace_sub" class="label">…and subcategory</label>
+							<select id="f-replace_sub" name="replace_sub" class="input" x-ref="sub" x-bind:disabled="noCat" required>
+								<option value="">Choose a category first…</option>
+								for _, s := range v.Subs {
+									<option value={ s.ID } data-cat={ s.CategoryID }>{ s.Name }</option>
+								}
+							</select>
+						</div>
+						<p class="text-sm text-muted">The subcategories of “{ v.Term.Name }” are deleted too.</p>
+					}
+					if len(v.Others) == 0 {
+						<p class="text-danger">Create another { singular(v.Table) } first, so the products have somewhere to go.</p>
+					}
+				}
+				<div class="flex gap-2">
+					<button type="submit" class="btn btn-danger" hx-confirm="Delete permanently?">Move products and delete</button>
+					<a href={ templ.SafeURL("/admin/t/" + v.Table) } class="btn btn-ghost">Cancel</a>
+				</div>
+			</form>
+		</div>
+	}
+}
+
+// --- orders ----------------------------------------------------------------------------
+templ AdminOrders(page listing.Page[*Order]) {
+	@layouts.Base() {
+		@components.PageHeader("Orders", "Every order is a phone call: call, confirm, then update the status.")
+		<form method="get" action="/admin/orders" class="flex flex-wrap gap-3 items-end mb-4" hx-get="/admin/orders" hx-target="#results" hx-trigger="change" hx-push-url="true">
+			@components.FilterSelect(OrderSpec.Filters[0], page.Params)
+			@components.FilterDate(OrderSpec.Filters[1], page.Params)
+			@components.FilterDate(OrderSpec.Filters[2], page.Params)
+			@components.SortSelect([][2]string{{"newest", "Newest"}, {"oldest", "Oldest"}}, page.Params.Sort)
+			<noscript><button type="submit" class="btn btn-secondary">Apply</button></noscript>
+		</form>
+		@AdminOrderResults(page)
+	}
+}
+
+templ AdminOrderResults(page listing.Page[*Order]) {
+	<div id="results" aria-live="polite">
+		if len(page.Items) == 0 {
+			@components.EmptyState("No orders", "Orders placed on the website appear here.")
+		} else {
+			<div class="card p-0 overflow-x-auto">
+				@orderTable(page.Items)
+			</div>
+			@components.Pagination(page.Pager("/admin/orders"), "#results")
+		}
+	</div>
+}
+
+templ orderTable(list []*Order) {
+	<table class="table">
+		<thead>
+			<tr>
+				<th scope="col">Customer</th>
+				<th scope="col">Total</th>
+				<th scope="col">Status</th>
+				<th scope="col"><span class="sr-only">Call</span></th>
+			</tr>
+		</thead>
+		<tbody>
+			for _, o := range list {
+				<tr>
+					<td>
+						<a href={ templ.SafeURL("/admin/orders/" + o.ID) } class="font-medium hover:underline">{ o.Name }</a>
+						<p class="text-xs text-muted">{ o.CreatedAt.Format("2 Jan 15:04") } · { itoa(len(o.Items)) } items · #{ shortID(o.ID) }</p>
+					</td>
+					<td class="whitespace-nowrap">{ INR(o.Total) }</td>
+					<td>
+						@components.Badge(o.Status, statusTone(o.Status))
+					</td>
+					<td class="text-right whitespace-nowrap">
+						<a href={ templ.SafeURL("tel:" + o.Phone) } class="btn btn-call" aria-label={ "Call " + o.Name }>
+							@components.IconPhone()
+						</a>
+					</td>
+				</tr>
+			}
+		</tbody>
+	</table>
+}
+
+templ AdminOrder(o *Order, errs validate.Errors) {
+	@layouts.Base() {
+		<div class="max-w-3xl">
+			@components.Breadcrumbs([][2]string{{"Orders", "/admin/orders"}, {"#" + shortID(o.ID), ""}})
+			@components.PageHeader("Order #"+shortID(o.ID), o.CreatedAt.Format("Monday 2 Jan 2006, 15:04"))
+			<div class="grid md:grid-cols-2 gap-4">
+				<section class="card flex flex-col gap-2">
+					<h2 class="font-semibold">Customer</h2>
+					<p class="font-medium">{ o.Name }</p>
+					<p class="text-sm whitespace-pre-line">{ o.Address }</p>
+					<p class="font-mono">{ o.Phone }</p>
+					if o.Note != "" {
+						<p class="text-sm alert alert-info">“{ o.Note }”</p>
+					}
+					<div class="grid grid-cols-2 gap-2 mt-2">
+						<a href={ templ.SafeURL("tel:" + o.Phone) } class="btn btn-call btn-lg">
+							@components.IconPhone()
+							Call
+						</a>
+						<a href={ templ.SafeURL(waCustomer(o)) } class="btn btn-wa btn-lg" target="_blank" rel="noopener">
+							@components.IconChat()
+							WhatsApp
+						</a>
+					</div>
+				</section>
+				<form method="post" action={ templ.SafeURL("/admin/orders/" + o.ID) } class="card flex flex-col gap-3">
+					<h2 class="font-semibold">Action</h2>
+					@components.Select(components.FieldProps{Label: "Status", Name: "status", Value: o.Status, Error: errs.Get("status")}, orderStatusOptions())
+					@components.TextArea(components.FieldProps{Label: "Private note (what was agreed on the call)", Name: "admin_note", Value: o.AdminNote, Error: errs.Get("admin_note"), Attrs: templ.Attributes{"maxlength": "2000"}}, "4")
+					<button type="submit" class="btn btn-primary">Save</button>
+				</form>
+			</div>
+			<section class="card mt-4 p-0 overflow-x-auto">
+				<table class="table">
+					<thead>
+						<tr><th scope="col">Item</th><th scope="col">Qty</th><th scope="col">Price</th><th scope="col">Line</th></tr>
+					</thead>
+					<tbody>
+						for _, it := range o.Items {
+							<tr>
+								<td>
+									if it.ProductID != nil {
+										<a href={ templ.SafeURL("/admin/products/" + *it.ProductID) } class="hover:underline">{ it.Name }</a>
+									} else {
+										{ it.Name } <span class="text-muted">(deleted)</span>
+									}
+								</td>
+								<td>{ itoa(it.Qty) }</td>
+								<td class="whitespace-nowrap">{ INR(it.Price) }</td>
+								<td class="whitespace-nowrap">{ INR(it.Line()) }</td>
+							</tr>
+						}
+						<tr><td colspan="3" class="font-semibold text-right">Total (list prices)</td><td class="font-semibold whitespace-nowrap">{ INR(o.Total) }</td></tr>
+					</tbody>
+				</table>
+			</section>
+		</div>
+	}
+}
+
+// --- callbacks & customers -------------------------------------------------------------
+templ AdminCallbacks(list []Callback) {
+	@layouts.Base() {
+		@components.PageHeader("Callback requests", "People who asked you to call them. Requests are deleted automatically after 180 days.")
+		if len(list) == 0 {
+			@components.EmptyState("No callback requests yet", "They appear when visitors use “Request a call back”.")
+		} else {
+			<div class="card p-0 overflow-x-auto">
+				@callbackTable(list)
+			</div>
+		}
+	}
+}
+
+templ callbackTable(list []Callback) {
+	<table class="table">
+		<thead>
+			<tr><th scope="col">Who</th><th scope="col">About</th><th scope="col">When</th><th scope="col"><span class="sr-only">Actions</span></th></tr>
+		</thead>
+		<tbody>
+			for _, c := range list {
+				<tr class={ templ.KV("opacity-60", c.Status == "done") }>
+					<td>
+						<p class="font-medium">{ c.Name }</p>
+						<p class="text-xs text-muted font-mono">{ c.Phone }</p>
+					</td>
+					<td>
+						<p>{ topicLabels[c.Topic] }</p>
+						if c.ProductID != nil {
+							<a href={ templ.SafeURL("/p/" + *c.ProductID) } class="text-xs text-muted hover:underline line-clamp-1" target="_blank">{ c.ProductName }</a>
+						}
+					</td>
+					<td class="text-sm">
+						<p>{ timeLabels[c.PreferredTime] }</p>
+						<p class="text-xs text-muted">asked { c.CreatedAt.Format("2 Jan 15:04") }</p>
+					</td>
+					<td class="text-right whitespace-nowrap">
+						<a href={ templ.SafeURL("tel:" + c.Phone) } class="btn btn-call" aria-label={ "Call " + c.Name }>
+							@components.IconPhone()
+						</a>
+						<form method="post" action={ templ.SafeURL("/admin/callbacks/" + c.ID) } class="inline">
+							if c.Status == "new" {
+								<input type="hidden" name="status" value="done"/>
+								<button type="submit" class="btn btn-secondary">Done</button>
+							} else {
+								<input type="hidden" name="status" value="new"/>
+								<button type="submit" class="btn btn-ghost">Reopen</button>
+							}
+						</form>
+					</td>
+				</tr>
+			}
+		</tbody>
+	</table>
+}
+
+templ AdminCustomers(list []Customer) {
+	@layouts.Base() {
+		@components.PageHeader("Customers", "Signed-up customers (mobile + OTP). Most valuable first? Sort by calling the ones with many orders.")
+		if len(list) == 0 {
+			@components.EmptyState("No customers yet", "Customers appear after their first sign-in.")
+		} else {
+			<div x-data="filterList">
+				<div class="mb-4 max-w-md">
+					<label for="c-filter" class="label">Search name or number</label>
+					<input id="c-filter" type="search" class="input mt-1" x-on:input="filter" autocomplete="off"/>
+				</div>
+				<div class="card p-0 overflow-x-auto">
+					<table class="table">
+						<thead>
+							<tr><th scope="col">Customer</th><th scope="col">Orders</th><th scope="col">Value</th><th scope="col" class="hidden md:table-cell">Joined</th><th scope="col"><span class="sr-only">Call</span></th></tr>
+						</thead>
+						<tbody>
+							for _, c := range list {
+								<tr data-name={ lowerAll(c.Name, c.Phone) }>
+									<td>
+										<p class="font-medium">{ orDash(c.Name) }</p>
+										<p class="text-xs text-muted font-mono">{ c.Phone }</p>
+										<p class="text-xs text-muted line-clamp-1">{ c.Address }</p>
+									</td>
+									<td>{ itoa(c.Orders) }</td>
+									<td class="whitespace-nowrap">{ INR(c.Spent) }</td>
+									<td class="hidden md:table-cell text-sm">{ c.CreatedAt.Format("2 Jan 2006") }</td>
+									<td class="text-right">
+										<a href={ templ.SafeURL("tel:" + c.Phone) } class="btn btn-call" aria-label={ "Call " + orDash(c.Name) }>
+											@components.IconPhone()
+										</a>
+									</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				</div>
+			</div>
+		}
+	}
+}
+
+// --- settings & poster -----------------------------------------------------------------
+templ AdminSettings(vals map[string]string, pics map[string]*media.Media, errs validate.Errors) {
+	@layouts.Base() {
+		<div class="max-w-2xl">
+			@components.PageHeader("Settings", "Shop name and logo, contact numbers, opening hours, social links and the About page. Changes show on the website immediately.")
+			<form method="post" action="/admin/settings" enctype="multipart/form-data" class="card flex flex-col gap-4">
+				for _, f := range SettingKeys {
+					switch f.Type {
+						case "photo":
+							<div class="field">
+								<span class="label">{ photoLabel(f) }</span>
+								if pics[f.Key] != nil {
+									<div class="flex items-center gap-3">
+										<div class="w-20">
+											@adminPhoto(pics[f.Key])
+										</div>
+										@components.Checkbox("remove_"+f.Key, "Remove", false, nil)
+									</div>
+								}
+								<label for={ "f-" + f.Key + "_file" } class="sr-only">{ "Upload " + photoLabel(f) }</label>
+								<input id={ "f-" + f.Key + "_file" } type="file" name={ f.Key + "_file" } accept="image/*" class="input"/>
+								if errs.Get(f.Key+"_file") != "" {
+									<p class="text-sm text-danger">{ errs.Get(f.Key + "_file") }</p>
+								}
+							</div>
+						case "textarea":
+							@components.TextArea(components.FieldProps{Label: f.Label, Name: f.Key, Value: vals[f.Key], Error: errs.Get(f.Key), Hint: textHint(f.Key)}, textRows(f.Key))
+						default:
+							@components.Field(components.FieldProps{Label: f.Label, Name: f.Key, Type: inputType(f.Type), Value: vals[f.Key], Error: errs.Get(f.Key)})
+					}
+				}
+				<button type="submit" class="btn btn-primary btn-lg">Save settings</button>
+			</form>
+		</div>
+	}
+}
+
+templ AdminPoster(base string) {
+	@layouts.Base() {
+		<div class="max-w-xl mx-auto card text-center flex flex-col gap-4 py-10">
+			<p class="text-3xl font-bold">Free advice on tractor parts</p>
+			<p class="text-xl">मुफ़्त सलाह · मोफत सल्ला</p>
+			<p class="text-4xl font-bold font-mono">{ posterPhone(ctx) }</p>
+			<p class="text-lg">Call · WhatsApp a photo of your part</p>
+			<p class="text-2xl font-semibold break-all">{ strings.TrimPrefix(strings.TrimPrefix(base, "https://"), "http://") }</p>
+			<p class="text-sm text-muted">Browse prices in English, हिन्दी, मराठी</p>
+			<button type="button" class="btn btn-primary no-print self-center" x-data="printer" x-on:click="print">Print</button>
+		</div>
+	}
+}

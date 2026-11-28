@@ -1,0 +1,707 @@
+package shop
+
+import (
+	"app/internal/httpx"
+	"app/internal/i18n"
+	"app/internal/media"
+	"app/internal/views/components"
+	"app/internal/views/layouts"
+)
+
+// Photo renders a square, lazy image (or a neutral placeholder while there is none).
+templ Photo(m *media.Media, alt, sizes string, eager bool) {
+	if m != nil && m.Status == "ready" {
+		<img
+			src={ m.URL(m.Best()) }
+			if m.SrcSet() != "" {
+				srcset={ m.SrcSet() }
+				sizes={ sizes }
+			}
+			alt={ alt }
+			class="thumb"
+			width="400"
+			height="400"
+			if eager {
+				fetchpriority="high"
+			} else {
+				loading="lazy"
+			}
+			decoding="async"
+		/>
+	} else {
+		<div class="thumb grid place-items-center text-muted" role="img" aria-label={ alt }>
+			<svg class="size-10 opacity-40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 1v3M12 20v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M1 12h3M20 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path></svg>
+		</div>
+	}
+}
+
+templ ProductCard(c Card, pics map[string]*media.Media) {
+	<li>
+		<a href={ templ.SafeURL("/p/" + c.ID) } class="tile h-full">
+			@Photo(pic(pics, c.Photo), c.Name, "(min-width: 1024px) 240px, 50vw", false)
+			<h3 class="text-sm font-medium leading-snug line-clamp-2" title={ c.Name }>{ shortName(c.Name) }</h3>
+			<p class="mt-auto flex flex-wrap items-baseline gap-x-2">
+				<span class="price">{ INR(c.Price) }</span>
+				if hasOld(c.Price, c.Original) {
+					<span class="price-old text-sm"><span class="sr-only">{ i18n.T(ctx, "p.mrp") } </span>{ INR(*c.Original) }</span>
+				}
+			</p>
+		</a>
+	</li>
+}
+
+templ CardGrid(cards []Card, pics map[string]*media.Media) {
+	<ul class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+		for _, c := range cards {
+			@ProductCard(c, pics)
+		}
+	</ul>
+}
+
+// TalkStrip: the call / WhatsApp / callback trio. msg pre-fills the WhatsApp chat.
+templ TalkStrip(msg string, productID string) {
+	{{ s := httpx.VD(ctx).Site }}
+	<div class="flex flex-col gap-2">
+		<p class="flex items-center gap-2 text-sm">
+			<span class={ "dot", templ.KV("dot-on", s.OpenNow) } aria-hidden="true"></span>
+			if s.OpenNow {
+				<span>{ i18n.T(ctx, "avail.open") }</span>
+			} else {
+				<span>{ i18n.Tf(ctx, "avail.closed", s.Opens) }</span>
+			}
+		</p>
+		<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+			<a href={ templ.SafeURL(s.TelURL()) } class="btn btn-call btn-lg">
+				@components.IconPhone()
+				<span>{ i18n.Tf(ctx, "cta.call_owner", s.OwnerName) }</span>
+			</a>
+			<a href={ templ.SafeURL(s.WhatsAppURL(msg)) } class="btn btn-wa btn-lg" target="_blank" rel="noopener">
+				@components.IconChat()
+				<span>{ i18n.T(ctx, "cta.whatsapp") }</span>
+			</a>
+		</div>
+		<details class="card p-0">
+			<summary class="cursor-pointer px-4 py-3 font-medium">{ i18n.T(ctx, "cta.callback") }</summary>
+			<div class="px-4 pb-4">
+				@CallbackFormView(CallbackForm{ProductID: productID, Time: "now", Topic: "price"})
+			</div>
+		</details>
+	</div>
+}
+
+templ CallbackFormView(f CallbackForm) {
+	<form id="callback-form" method="post" action="/callback" hx-post="/callback" hx-target="this" hx-swap="outerHTML" class="flex flex-col gap-3">
+		<p class="text-sm text-muted">{ i18n.T(ctx, "cb.sub") }</p>
+		<input type="hidden" name="product_id" value={ f.ProductID }/>
+		<div class="hidden" aria-hidden="true"><label>Website <input type="text" name="website" tabindex="-1" autocomplete="off"/></label></div>
+		@components.Field(components.FieldProps{ID: "cb-name-" + f.ProductID, Label: i18n.T(ctx, "cb.name"), Name: "name", Value: f.Name, Error: f.Errors.Get("name"), Required: true, Autocomplete: "name", Attrs: templ.Attributes{"maxlength": "100"}})
+		@components.Field(components.FieldProps{ID: "cb-phone-" + f.ProductID, Label: i18n.T(ctx, "cb.phone"), Name: "phone", Type: "tel", Value: f.Phone, Error: f.Errors.Get("phone"), Required: true, Autocomplete: "tel", Placeholder: "98765 43210", Attrs: templ.Attributes{"inputmode": "tel", "maxlength": "16"}})
+		@components.Select(components.FieldProps{ID: "cb-topic-" + f.ProductID, Label: i18n.T(ctx, "cb.topic"), Name: "topic", Value: f.Topic}, topicOptions(ctx))
+		@components.Select(components.FieldProps{ID: "cb-time-" + f.ProductID, Label: i18n.T(ctx, "cb.time"), Name: "time", Value: f.Time}, timeOptions(ctx))
+		<button type="submit" class="btn btn-primary btn-lg">{ i18n.T(ctx, "cb.submit") }</button>
+	</form>
+}
+
+templ CallbackDone() {
+	<div class="alert alert-success" role="status">
+		<p class="font-medium">{ i18n.T(ctx, "cb.done") }</p>
+	</div>
+}
+
+// --- home ------------------------------------------------------------------------------
+templ HomePage(cats []Term, brandCount int, pop []Card, pics map[string]*media.Media) {
+	{{ s := httpx.VD(ctx).Site }}
+	@layouts.Base() {
+		<section class="grid md:grid-cols-[1fr_20rem] gap-6 items-center mb-10">
+			<div>
+				<h1 class="text-3xl sm:text-4xl font-bold tracking-tight leading-tight">{ i18n.T(ctx, "home.hero_title") }</h1>
+				<p class="text-lg text-muted mt-3">{ i18n.Tf(ctx, "home.hero_sub", s.OwnerName) }</p>
+				<div class="mt-5 max-w-xl">
+					@TalkStrip("", "")
+				</div>
+				<form action="/products" method="get" role="search" class="mt-5 flex gap-2 max-w-xl">
+					<label for="home-q" class="sr-only">{ i18n.T(ctx, "list.search") }</label>
+					<input id="home-q" type="search" name="q" class="input" placeholder={ i18n.T(ctx, "list.search") } maxlength="200"/>
+					<button type="submit" class="btn btn-primary" aria-label={ i18n.T(ctx, "list.search") }>
+						@components.IconSearch()
+					</button>
+				</form>
+			</div>
+			<figure class="card flex flex-col items-center text-center gap-3">
+				if m := pic(pics, &s.OwnerPhoto); m != nil {
+					<img src={ m.URL(m.Best()) } alt={ s.OwnerName } class="size-36 rounded-full object-cover" width="144" height="144"/>
+				} else {
+					<div class="size-36 rounded-full bg-brand-100 grid place-items-center text-5xl font-bold text-brand-700" aria-hidden="true">{ initial(s.OwnerName) }</div>
+				}
+				<figcaption>
+					<p class="font-semibold text-lg">{ s.OwnerName }</p>
+					<dl class="grid grid-cols-3 gap-2 mt-3 text-center">
+						if s.Years != "" {
+							<div><dt class="sr-only">{ i18n.T(ctx, "home.trust_years") }</dt><dd class="font-bold text-xl">{ s.Years }</dd><dd class="text-xs text-muted" aria-hidden="true">{ i18n.T(ctx, "home.trust_years") }</dd></div>
+						}
+						if s.Farmers != "" {
+							<div><dt class="sr-only">{ i18n.T(ctx, "home.trust_farmers") }</dt><dd class="font-bold text-xl">{ s.Farmers }</dd><dd class="text-xs text-muted" aria-hidden="true">{ i18n.T(ctx, "home.trust_farmers") }</dd></div>
+						}
+						<div><dt class="sr-only">{ i18n.T(ctx, "home.trust_brands") }</dt><dd class="font-bold text-xl">{ itoa(brandCount) }</dd><dd class="text-xs text-muted" aria-hidden="true">{ i18n.T(ctx, "home.trust_brands") }</dd></div>
+					</dl>
+				</figcaption>
+			</figure>
+		</section>
+		<section class="mb-10" aria-labelledby="why">
+			<h2 id="why" class="text-xl font-semibold mb-4">{ i18n.T(ctx, "home.why_title") }</h2>
+			<div class="grid sm:grid-cols-3 gap-4">
+				@why("home.why1_t", "home.why1")
+				@why("home.why2_t", "home.why2")
+				@why("home.why3_t", "home.why3")
+			</div>
+		</section>
+		if len(cats) > 0 {
+			<section class="mb-10" aria-labelledby="cats">
+				<div class="flex items-baseline justify-between mb-4">
+					<h2 id="cats" class="text-xl font-semibold">{ i18n.T(ctx, "home.cats") }</h2>
+					<a href="/categories" class="text-brand-700 hover:underline text-sm">{ i18n.T(ctx, "home.all") } →</a>
+				</div>
+				@termTiles(cats, "/categories/", pics)
+			</section>
+		}
+		if len(pop) > 0 {
+			<section class="mb-10" aria-labelledby="pop">
+				<div class="flex items-baseline justify-between mb-4">
+					<h2 id="pop" class="text-xl font-semibold">{ i18n.T(ctx, "home.popular") }</h2>
+					<a href="/products" class="text-brand-700 hover:underline text-sm">{ i18n.T(ctx, "home.all") } →</a>
+				</div>
+				@CardGrid(pop, pics)
+			</section>
+		}
+		<section class="card mb-4" aria-labelledby="how">
+			<h2 id="how" class="text-xl font-semibold mb-4">{ i18n.T(ctx, "home.how_title") }</h2>
+			<ol class="grid sm:grid-cols-3 gap-4">
+				<li class="flex gap-3"><span class="size-8 shrink-0 rounded-full bg-brand-600 text-white grid place-items-center font-bold">1</span><span>{ i18n.T(ctx, "home.how1") }</span></li>
+				<li class="flex gap-3"><span class="size-8 shrink-0 rounded-full bg-brand-600 text-white grid place-items-center font-bold">2</span><span>{ i18n.T(ctx, "home.how2") }</span></li>
+				<li class="flex gap-3"><span class="size-8 shrink-0 rounded-full bg-brand-600 text-white grid place-items-center font-bold">3</span><span>{ i18n.T(ctx, "home.how3") }</span></li>
+			</ol>
+		</section>
+	}
+}
+
+templ why(title, text string) {
+	<div class="card">
+		<h3 class="font-semibold mb-1">{ i18n.T(ctx, title) }</h3>
+		<p class="text-muted text-sm">{ i18n.T(ctx, text) }</p>
+	</div>
+}
+
+templ termTiles(ts []Term, prefix string, pics map[string]*media.Media) {
+	<ul class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+		for _, t := range ts {
+			<li data-name={ lowerAll(t.Name, t.NameHI, t.NameMR) }>
+				<a href={ templ.SafeURL(prefix + t.ID) } class="tile h-full">
+					@Photo(pic(pics, t.PhotoID), termName(ctx, t), "(min-width: 1024px) 240px, 50vw", false)
+					<span class="font-medium">{ termName(ctx, t) }</span>
+				</a>
+			</li>
+		}
+	</ul>
+}
+
+// --- categories ------------------------------------------------------------------------
+templ CategoriesPage(cats, brands []Term, pics map[string]*media.Media) {
+	@layouts.Base() {
+		<h1 class="text-2xl font-semibold mb-4">{ i18n.T(ctx, "cat.title") }</h1>
+		<div x-data="filterList">
+			@filterBox()
+			<ul class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+				<li data-name={ "brands brand ब्रांड ब्रँड" }>
+					<a href="/categories/brands" class="tile h-full border-brand-500">
+						if len(brands) > 0 {
+							@Photo(pic(pics, brands[0].PhotoID), i18n.T(ctx, "cat.brands"), "(min-width: 1024px) 240px, 50vw", false)
+						}
+						<span class="font-semibold">{ i18n.T(ctx, "cat.brands") }</span>
+						<span class="text-sm text-muted">{ i18n.T(ctx, "cat.brands_sub") } · { itoa(len(brands)) }</span>
+					</a>
+				</li>
+				for _, t := range cats {
+					<li data-name={ lowerAll(t.Name, t.NameHI, t.NameMR) }>
+						<a href={ templ.SafeURL("/categories/" + t.ID) } class="tile h-full">
+							@Photo(pic(pics, t.PhotoID), termName(ctx, t), "(min-width: 1024px) 240px, 50vw", false)
+							<span class="font-medium">{ termName(ctx, t) }</span>
+						</a>
+					</li>
+				}
+			</ul>
+			<p class="text-muted mt-4" hidden x-bind:hidden="hasMatches" role="status">{ i18n.T(ctx, "cat.none") }</p>
+		</div>
+	}
+}
+
+templ filterBox() {
+	<div class="mb-4 max-w-md">
+		<label for="list-filter" class="label">{ i18n.T(ctx, "cat.search") }</label>
+		<div class="relative mt-1">
+			<input id="list-filter" type="search" class="input pl-9" x-on:input="filter" autocomplete="off" placeholder={ i18n.T(ctx, "cat.search") }/>
+			<span class="absolute left-3 top-1/2 -translate-y-1/2 text-muted">
+				@components.IconSearch()
+			</span>
+		</div>
+	</div>
+}
+
+// TermGrid: brands list or the subcategories of one category, with an instant search.
+templ TermGrid(title string, ts []Term, prefix string, pics map[string]*media.Media) {
+	@layouts.Base() {
+		@components.Breadcrumbs([][2]string{{i18n.T(ctx, "cat.title"), "/categories"}, {title, ""}})
+		<h1 class="text-2xl font-semibold mb-1">{ title }</h1>
+		<p class="text-muted mb-4">{ i18n.T(ctx, "cat.choose") }</p>
+		<div x-data="filterList">
+			@filterBox()
+			@termTiles(ts, prefix, pics)
+			<p class="text-muted mt-4" hidden x-bind:hidden="hasMatches" role="status">{ i18n.T(ctx, "cat.none") }</p>
+		</div>
+		<div class="card mt-8 max-w-xl">
+			<p class="mb-3">{ i18n.T(ctx, "list.empty_sub") }</p>
+			@TalkStrip("", "")
+		</div>
+	}
+}
+
+// --- product list ----------------------------------------------------------------------
+templ ListPage(lv ListView) {
+	@layouts.Base() {
+		if lv.Kind != "all" {
+			@components.Breadcrumbs([][2]string{{i18n.T(ctx, "cat.title"), "/categories"}, {lv.Title, ""}})
+		}
+		<h1 class="text-2xl font-semibold mb-4">{ lv.Title }</h1>
+		<form
+			role="search"
+			action={ templ.SafeURL(lv.Base) }
+			method="get"
+			class="flex flex-col gap-3 mb-4"
+			hx-get={ lv.Base }
+			hx-target="#results"
+			hx-trigger="input changed delay:350ms from:input[type=search], change, submit"
+			hx-push-url="true"
+			hx-sync="this:replace"
+			x-data="catSub"
+		>
+			<div class="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-3">
+				<div>
+					<label for="q" class="sr-only">{ i18n.T(ctx, "list.search") }</label>
+					<div class="relative">
+						<input id="q" type="search" name="q" value={ lv.Page.Params.Q } class="input pl-9" placeholder={ i18n.T(ctx, "list.search") } autocomplete="off" maxlength="200"/>
+						<span class="absolute left-3 top-1/2 -translate-y-1/2 text-muted">
+							@components.IconSearch()
+						</span>
+					</div>
+				</div>
+				<div class="flex items-center gap-2">
+					<label for="sort" class="text-sm text-muted whitespace-nowrap">{ i18n.T(ctx, "list.sort") }</label>
+					<select id="sort" name="sort" class="input">
+						for _, o := range sortOptions(ctx) {
+							<option value={ o[0] } selected?={ o[0] == lv.Page.Params.Sort || (lv.Page.Params.Sort == "" && o[0] == "pop") }>{ o[1] }</option>
+						}
+					</select>
+				</div>
+			</div>
+			if len(lv.Cats) > 0 {
+				<div class="grid grid-cols-2 gap-3 sm:max-w-xl">
+					<div class="field">
+						<label for="flt-cat" class="label">{ i18n.T(ctx, "list.filter_cat") }</label>
+						<select id="flt-cat" name="cat" class="input" x-ref="cat" x-on:change="sync">
+							<option value="">{ i18n.T(ctx, "list.all") }</option>
+							for _, c := range lv.Cats {
+								<option value={ c.ID } selected?={ lv.Selected.Get("cat") == c.ID }>{ termName(ctx, c) }</option>
+							}
+						</select>
+					</div>
+					<div class="field">
+						<label for="flt-sub" class="label">{ i18n.T(ctx, "list.filter_sub") }</label>
+						<select id="flt-sub" name="sub" class="input" x-ref="sub">
+							<option value="">{ i18n.T(ctx, "list.all") }</option>
+							for _, s := range lv.Subs {
+								<option value={ s.ID } data-cat={ s.CategoryID } selected?={ lv.Selected.Get("sub") == s.ID }>{ termName(ctx, s) }</option>
+							}
+						</select>
+					</div>
+				</div>
+			}
+			if len(lv.Brands) > 0 {
+				<details class="card p-0" open?={ len(lv.Selected["brand"]) > 0 }>
+					<summary class="cursor-pointer px-4 py-3 font-medium">
+						{ i18n.T(ctx, "list.filter_brand") }
+						if n := len(lv.Selected["brand"]); n > 0 {
+							<span class="badge badge-info ml-2">{ itoa(n) }</span>
+						}
+					</summary>
+					<fieldset class="px-4 pb-4 flex flex-wrap gap-2">
+						<legend class="sr-only">{ i18n.T(ctx, "list.filter_brand") }</legend>
+						for _, b := range lv.Brands {
+							<label class="chip relative">
+								<input type="checkbox" name="brand" value={ b.ID } checked?={ contains(lv.Selected["brand"], b.ID) }/>
+								{ termName(ctx, b) }
+							</label>
+						}
+					</fieldset>
+				</details>
+			}
+			<noscript><button type="submit" class="btn btn-secondary">{ i18n.T(ctx, "list.apply") }</button></noscript>
+		</form>
+		@Results(lv)
+	}
+}
+
+templ Results(lv ListView) {
+	<div id="results" aria-live="polite">
+		if len(lv.Page.Items) == 0 {
+			<div class="card text-center flex flex-col items-center gap-3 py-10">
+				<h2 class="font-semibold text-lg">{ i18n.T(ctx, "list.empty") }</h2>
+				<p class="text-muted max-w-md">{ i18n.T(ctx, "list.empty_sub") }</p>
+				if lv.Page.Params.Active() {
+					<a href={ templ.SafeURL(lv.Base) } class="btn btn-secondary">{ i18n.T(ctx, "list.clear") }</a>
+				}
+				<div class="w-full max-w-md text-left">
+					@TalkStrip(lv.Page.Params.Q, "")
+				</div>
+			</div>
+		} else {
+			if lv.Page.Total >= 0 {
+				<p class="text-sm text-muted mb-3">{ i18n.Tf(ctx, "list.results", lv.Page.Total) }</p>
+			}
+			@CardGrid(lv.Page.Items, lv.Pics)
+			if lv.Page.HasPrev() || lv.Page.HasNext {
+				<nav class="flex items-center justify-center gap-3 mt-6" aria-label="Pagination">
+					if lv.Page.HasPrev() {
+						<a href={ templ.SafeURL(pageURL(lv.Base, lv.Page.Params, lv.Page.Params.Page-1)) } class="btn btn-secondary btn-lg" rel="prev" aria-label="Previous page">←</a>
+					}
+					<span class="text-muted">{ itoa(lv.Page.Params.Page) }</span>
+					if lv.Page.HasNext {
+						<a href={ templ.SafeURL(pageURL(lv.Base, lv.Page.Params, lv.Page.Params.Page+1)) } class="btn btn-secondary btn-lg" rel="next" aria-label="Next page">→</a>
+					}
+				</nav>
+			}
+		}
+	</div>
+}
+
+// --- product page ----------------------------------------------------------------------
+templ ProductPage(v ProductView) {
+	{{ link := httpx.VD(ctx).BaseURL + "/p/" + v.P.ID }}
+	@layouts.Base() {
+		@components.Breadcrumbs(crumbs(ctx, v))
+		<div class="grid md:grid-cols-2 gap-6 lg:gap-10">
+			<div x-data="gallery">
+				if len(v.Photos) == 0 {
+					@Photo(nil, v.P.Name, "", true)
+				} else {
+					for i, ph := range v.Photos {
+						<div data-slide={ itoa(i) } hidden?={ i > 0 }>
+							@Photo(ph, i18n.Tf(ctx, "p.photo", i+1, len(v.Photos))+" – "+v.P.Name, "(min-width: 768px) 50vw, 100vw", i == 0)
+						</div>
+					}
+					if len(v.Photos) > 1 {
+						<ul class="grid grid-cols-5 gap-2 mt-2">
+							for i, ph := range v.Photos {
+								<li>
+									<button type="button" class="block w-full rounded-lg overflow-hidden border-2 border-transparent aria-pressed:border-brand-600" data-i={ itoa(i) } x-on:click="show" aria-pressed={ boolStr(i == 0) } aria-label={ i18n.Tf(ctx, "p.photo", i+1, len(v.Photos)) }>
+										<img src={ ph.URL(smallest(ph)) } alt="" class="thumb" loading="lazy" width="80" height="80"/>
+									</button>
+								</li>
+							}
+						</ul>
+					}
+				}
+			</div>
+			<div class="flex flex-col gap-4">
+				<div>
+					if v.Brand != nil {
+						<a href={ templ.SafeURL("/brand/" + v.Brand.ID) } class="text-sm font-medium text-brand-700 hover:underline">{ termName(ctx, *v.Brand) }</a>
+					}
+					<h1 class="text-xl sm:text-2xl font-semibold leading-snug mt-1">{ v.P.Name }</h1>
+				</div>
+				<div>
+					<p class="flex flex-wrap items-baseline gap-x-3">
+						<span class="price text-3xl">{ INR(v.P.Price) }</span>
+						if hasOld(v.P.Price, v.P.Original) {
+							<span class="price-old text-lg"><span class="sr-only">{ i18n.T(ctx, "p.mrp") } </span>{ INR(*v.P.Original) }</span>
+							<span class="badge badge-success">{ saving(ctx, v.P.Price, v.P.Original) }</span>
+						}
+					</p>
+					<p class="text-sm text-muted">{ unitLabel(ctx, v.P.Unit) }</p>
+					<p class="mt-2 text-sm font-medium text-accent-600 dark:text-accent-500">{ i18n.T(ctx, "p.best_price") }</p>
+				</div>
+				<div class="flex flex-col gap-2" x-data="qty">
+					<div class="flex items-center gap-2">
+						<label for="qty" class="label">{ i18n.T(ctx, "p.qty") }</label>
+						<button type="button" class="btn btn-secondary" x-on:click="dec" aria-label="−1">−</button>
+						<input id="qty" x-ref="input" type="number" min="1" max="999" value="1" inputmode="numeric" class="input w-20 text-center"/>
+						<button type="button" class="btn btn-secondary" x-on:click="inc" aria-label="+1">+</button>
+					</div>
+					<div class="grid grid-cols-2 gap-2">
+						<form method="post" action="/cart" x-on:submit="copy">
+							<input type="hidden" name="product_id" value={ v.P.ID }/>
+							<input type="hidden" name="mode" value="add"/>
+							<input type="hidden" name="qty" value="1" data-qty/>
+							<button type="submit" class="btn btn-secondary btn-lg btn-block">
+								@components.IconCart()
+								{ i18n.T(ctx, "p.add_cart") }
+								if v.InCart > 0 {
+									<span class="badge badge-info">{ itoa(v.InCart) }</span>
+								}
+							</button>
+						</form>
+						<form id="buy-form" method="get" action="/checkout" x-on:submit="copy">
+							<input type="hidden" name="buy" value={ v.P.ID }/>
+							<input type="hidden" name="qty" value="1" data-qty/>
+							<button type="submit" class="btn btn-primary btn-lg btn-block">{ i18n.T(ctx, "p.order_now") }</button>
+						</form>
+					</div>
+				</div>
+				<section class="card bg-brand-50 dark:bg-subtle" aria-labelledby="fit">
+					<h2 id="fit" class="font-semibold">{ i18n.T(ctx, "p.fit_title") }</h2>
+					<p class="text-sm text-muted mb-3">{ i18n.T(ctx, "p.fit_sub") } { i18n.T(ctx, "p.availability") }</p>
+					@TalkStrip(i18n.Tf(ctx, "p.wa_msg", v.P.Name, link), v.P.ID)
+				</section>
+				<a href={ templ.SafeURL(shareURL(ctx, v.P.Name, link)) } class="btn btn-ghost self-start" target="_blank" rel="noopener">
+					@components.IconChat()
+					{ i18n.T(ctx, "cta.share") }
+				</a>
+			</div>
+		</div>
+		if v.P.Description != "" {
+			<section class="mt-8 max-w-3xl" aria-labelledby="details">
+				<h2 id="details" class="text-lg font-semibold mb-2">{ i18n.T(ctx, "p.details") }</h2>
+				<div class="desc">{ v.P.Description }</div>
+			</section>
+		}
+		if len(v.Related) > 0 {
+			<section class="mt-10" aria-labelledby="related">
+				<h2 id="related" class="text-lg font-semibold mb-4">{ i18n.T(ctx, "p.related") }</h2>
+				@CardGrid(v.Related, v.Pics)
+			</section>
+		}
+	}
+}
+
+// --- cart & checkout -------------------------------------------------------------------
+templ CartPage(v CartView) {
+	@layouts.Base() {
+		<h1 class="text-2xl font-semibold mb-4">{ i18n.T(ctx, "cart.title") }</h1>
+		if len(v.Lines) == 0 {
+			<div class="card text-center flex flex-col items-center gap-3 py-10">
+				<h2 class="font-semibold text-lg">{ i18n.T(ctx, "cart.empty") }</h2>
+				<p class="text-muted">{ i18n.T(ctx, "cart.empty_sub") }</p>
+				<a href="/categories" class="btn btn-primary">{ i18n.T(ctx, "nav.categories") }</a>
+				<div class="w-full max-w-md text-left">
+					@TalkStrip("", "")
+				</div>
+			</div>
+		} else {
+			<div class="grid lg:grid-cols-[1fr_22rem] gap-6 items-start">
+				<ul class="flex flex-col gap-3">
+					for _, l := range v.Lines {
+						<li class="card flex gap-3 items-start p-3">
+							<a href={ templ.SafeURL("/p/" + l.Card.ID) } class="w-20 shrink-0">
+								@Photo(pic(v.Pics, l.Card.Photo), l.Card.Name, "80px", false)
+							</a>
+							<div class="flex-1 min-w-0">
+								<a href={ templ.SafeURL("/p/" + l.Card.ID) } class="font-medium line-clamp-2 hover:underline">{ l.Card.Name }</a>
+								<p class="text-sm text-muted">{ INR(l.Card.Price) } · { unitLabel(ctx, l.Card.Unit) }</p>
+								<form method="post" action="/cart" class="flex flex-wrap items-center gap-2 mt-2">
+									<input type="hidden" name="product_id" value={ l.Card.ID }/>
+									<label for={ "q-" + l.Card.ID } class="sr-only">{ i18n.T(ctx, "p.qty") }</label>
+									<input id={ "q-" + l.Card.ID } type="number" name="qty" min="0" max="999" value={ itoa(l.Qty) } class="input w-20" inputmode="numeric"/>
+									<button type="submit" class="btn btn-secondary">{ i18n.T(ctx, "cart.update") }</button>
+									<button type="submit" name="qty" value="0" class="btn btn-ghost text-danger">{ i18n.T(ctx, "cart.remove") }</button>
+								</form>
+							</div>
+							<p class="price whitespace-nowrap">{ INR(l.Card.Price * int64(l.Qty)) }</p>
+						</li>
+					}
+				</ul>
+				<aside class="card flex flex-col gap-3 lg:sticky lg:top-20">
+					<p class="flex justify-between text-lg"><span>{ i18n.T(ctx, "cart.total") }</span><span class="price">{ INR(v.Total) }</span></p>
+					<p class="text-sm text-muted">{ i18n.T(ctx, "cart.note") }</p>
+					<a href="/checkout" class="btn btn-primary btn-lg">{ i18n.T(ctx, "cart.checkout") }</a>
+					<a href={ templ.SafeURL(httpx.VD(ctx).Site.TelURL()) } class="btn btn-call">
+						@components.IconPhone()
+						{ i18n.Tf(ctx, "cta.call_owner", httpx.VD(ctx).Site.OwnerName) }
+					</a>
+				</aside>
+			</div>
+		}
+	}
+}
+
+templ CheckoutPage(v CheckoutView) {
+	@layouts.Base() {
+		<div class="max-w-2xl mx-auto">
+			<h1 class="text-2xl font-semibold mb-4">{ i18n.T(ctx, "co.title") }</h1>
+			<section class="card mb-4" aria-labelledby="co-items">
+				<h2 id="co-items" class="font-semibold mb-2">{ i18n.T(ctx, "co.items") }</h2>
+				<ul class="flex flex-col gap-2 text-sm">
+					for _, l := range v.Cart.Lines {
+						<li class="flex justify-between gap-3"><span class="line-clamp-2">{ itoa(l.Qty) } × { l.Card.Name }</span><span class="whitespace-nowrap">{ INR(l.Card.Price * int64(l.Qty)) }</span></li>
+					}
+				</ul>
+				<p class="flex justify-between font-semibold border-t border-border pt-2 mt-2"><span>{ i18n.T(ctx, "cart.total") }</span><span>{ INR(v.Cart.Total) }</span></p>
+			</section>
+			<form method="post" action="/checkout" class="card flex flex-col gap-4">
+				<input type="hidden" name="buy" value={ v.Buy }/>
+				<input type="hidden" name="qty" value={ itoa(v.BuyQty) }/>
+				@components.Field(components.FieldProps{Label: i18n.T(ctx, "co.name"), Name: "name", Value: v.Name, Error: v.Errors.Get("name"), Required: true, Autocomplete: "name", Attrs: templ.Attributes{"maxlength": "100"}})
+				@components.TextArea(components.FieldProps{Label: i18n.T(ctx, "co.address"), Name: "address", Value: v.Address, Error: v.Errors.Get("address"), Required: true, Attrs: templ.Attributes{"maxlength": "500", "autocomplete": "street-address"}}, "3")
+				@components.TextArea(components.FieldProps{Label: i18n.T(ctx, "co.note"), Name: "note", Value: v.Note, Error: v.Errors.Get("note"), Attrs: templ.Attributes{"maxlength": "1000"}}, "2")
+				<p class="alert alert-info">{ i18n.T(ctx, "co.no_pay") }</p>
+				<button type="submit" class="btn btn-primary btn-lg">{ i18n.T(ctx, "co.submit") }</button>
+			</form>
+		</div>
+	}
+}
+
+templ OrderPage(o *Order) {
+	{{ s := httpx.VD(ctx).Site }}
+	@layouts.Base() {
+		<div class="max-w-2xl mx-auto flex flex-col gap-4">
+			<div class="card text-center">
+				<h1 class="text-2xl font-semibold">{ i18n.T(ctx, "done.title") }</h1>
+				<p class="text-muted mt-2">{ i18n.Tf(ctx, "done.sub", s.OwnerName) }</p>
+				<p class="text-sm mt-2 flex justify-center items-center gap-2">
+					<span>{ i18n.T(ctx, "done.ref") }: <span class="font-mono">{ shortID(o.ID) }</span></span>
+					@components.Badge(i18n.T(ctx, "status."+o.Status), statusTone(o.Status))
+				</p>
+			</div>
+			@orderSummary(o)
+			<div class="card">
+				<p class="font-medium mb-2">{ i18n.T(ctx, "done.faster") }</p>
+				@TalkStrip(i18n.T(ctx, "done.ref")+": "+shortID(o.ID), "")
+			</div>
+			<a href="/account" class="btn btn-ghost self-center">{ i18n.T(ctx, "nav.account") }</a>
+		</div>
+	}
+}
+
+templ orderSummary(o *Order) {
+	<section class="card text-sm">
+		<ul class="flex flex-col gap-1">
+			for _, it := range o.Items {
+				<li class="flex justify-between gap-3">
+					if it.ProductID != nil {
+						<a href={ templ.SafeURL("/p/" + *it.ProductID) } class="hover:underline">{ itoa(it.Qty) } × { it.Name }</a>
+					} else {
+						<span>{ itoa(it.Qty) } × { it.Name }</span>
+					}
+					<span class="whitespace-nowrap">{ INR(it.Line()) }</span>
+				</li>
+			}
+		</ul>
+		<p class="flex justify-between font-semibold border-t border-border pt-2 mt-2"><span>{ i18n.T(ctx, "cart.total") }</span><span>{ INR(o.Total) }</span></p>
+		<p class="text-muted mt-2 whitespace-pre-line">{ o.Name } · { o.Address }</p>
+	</section>
+}
+
+// --- account ---------------------------------------------------------------------------
+templ AccountPage(v AccountView) {
+	@layouts.Base() {
+		<div class="grid lg:grid-cols-[1fr_22rem] gap-6 items-start">
+			<section aria-labelledby="orders">
+				<h1 id="orders" class="text-2xl font-semibold mb-4">{ i18n.T(ctx, "acc.title") }</h1>
+				if len(v.Orders) == 0 {
+					<div class="card text-center py-8">
+						<p class="text-muted mb-3">{ i18n.T(ctx, "acc.no_orders") }</p>
+						<a href="/categories" class="btn btn-primary">{ i18n.T(ctx, "nav.categories") }</a>
+					</div>
+				}
+				<ul class="flex flex-col gap-3">
+					for _, o := range v.Orders {
+						<li>
+							<a href={ templ.SafeURL("/orders/" + o.ID) } class="card block hover:border-brand-500">
+								<div class="flex justify-between items-center gap-3 mb-1">
+									<span class="font-mono text-sm">{ shortID(o.ID) } · { o.CreatedAt.Format("2 Jan 2006") }</span>
+									@components.Badge(i18n.T(ctx, "status."+o.Status), statusTone(o.Status))
+								</div>
+								<p class="text-sm text-muted line-clamp-1">
+									for i, it := range o.Items {
+										if i > 0 {
+											,
+										}
+										{ it.Name }
+									}
+								</p>
+								<p class="price mt-1">{ INR(o.Total) }</p>
+							</a>
+						</li>
+					}
+				</ul>
+			</section>
+			<aside class="flex flex-col gap-4">
+				<form method="post" action="/account/details" class="card flex flex-col gap-3">
+					<h2 class="font-semibold">{ i18n.T(ctx, "acc.profile") }</h2>
+					<p class="text-sm"><span class="text-muted">{ i18n.T(ctx, "acc.phone") }:</span> { v.User.Phone }</p>
+					@components.Field(components.FieldProps{Label: i18n.T(ctx, "co.name"), Name: "name", Value: v.User.Name, Error: v.Errors.Get("name"), Autocomplete: "name", Attrs: templ.Attributes{"maxlength": "100"}})
+					@components.TextArea(components.FieldProps{Label: i18n.T(ctx, "co.address"), Name: "address", Value: v.Address, Error: v.Errors.Get("address"), Attrs: templ.Attributes{"maxlength": "500"}}, "3")
+					<button type="submit" class="btn btn-primary">{ i18n.T(ctx, "acc.save") }</button>
+				</form>
+				<section class="card flex flex-col gap-2">
+					<h2 class="font-semibold">{ i18n.T(ctx, "acc.privacy") }</h2>
+					<a href="/account/export" class="btn btn-secondary" hx-boost="false">{ i18n.T(ctx, "acc.export") }</a>
+					<form method="post" action="/account/delete" hx-confirm={ i18n.T(ctx, "acc.delete_confirm") }>
+						<input type="hidden" name="confirm" value="DELETE"/>
+						<button type="submit" class="btn btn-ghost text-danger w-full">{ i18n.T(ctx, "acc.delete") }</button>
+					</form>
+					<form method="post" action="/logout"><button type="submit" class="btn btn-ghost w-full">{ i18n.T(ctx, "nav.logout") }</button></form>
+				</section>
+			</aside>
+		</div>
+	}
+}
+
+// --- about & help ----------------------------------------------------------------------
+templ AboutPage(pics map[string]*media.Media) {
+	{{ s := httpx.VD(ctx).Site }}
+	@layouts.Base() {
+		<div class="grid md:grid-cols-[1fr_20rem] gap-8 items-start">
+			<article>
+				<h1 class="text-2xl font-semibold mb-4">{ i18n.T(ctx, "about.title") }</h1>
+				<div class="desc">{ about(ctx) }</div>
+			</article>
+			<aside class="flex flex-col gap-4">
+				<div class="card flex flex-col items-center text-center gap-2">
+					if m := pic(pics, &s.OwnerPhoto); m != nil {
+						<img src={ m.URL(m.Best()) } alt={ s.OwnerName } class="size-32 rounded-full object-cover" width="128" height="128" loading="lazy"/>
+					}
+					<p class="font-semibold">{ s.OwnerName }</p>
+				</div>
+				<div class="card flex flex-col gap-2 text-sm">
+					<h2 class="font-semibold">{ i18n.T(ctx, "about.visit") }</h2>
+					<p class="whitespace-pre-line">{ s.Address }</p>
+					if s.MapURL != "" {
+						<a href={ templ.SafeURL(s.MapURL) } class="text-brand-700 hover:underline" target="_blank" rel="noopener">Google Maps →</a>
+					}
+					if s.Opens != "" {
+						<p><span class="text-muted">{ i18n.T(ctx, "about.hours") }:</span> { s.Opens }–{ s.Closes }</p>
+					}
+				</div>
+				@TalkStrip("", "")
+			</aside>
+		</div>
+	}
+}
+
+templ HelpPage() {
+	@layouts.Base() {
+		<div class="max-w-3xl">
+			<h1 class="text-2xl font-semibold">{ i18n.T(ctx, "help.title") }</h1>
+			<p class="text-muted mt-1 mb-6">{ i18n.T(ctx, "help.sub") }</p>
+			<div class="flex flex-col gap-3 mb-8">
+				for _, f := range HelpFAQ(httpx.VD(ctx).Lang) {
+					<details class="card">
+						<summary class="cursor-pointer font-medium">{ f[0] }</summary>
+						<p class="mt-2 text-muted">{ f[1] }</p>
+					</details>
+				}
+			</div>
+			<div class="card">
+				@TalkStrip("", "")
+			</div>
+		</div>
+	}
+}

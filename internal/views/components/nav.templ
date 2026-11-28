@@ -1,0 +1,301 @@
+package components
+
+import (
+	"net/url"
+	"strconv"
+	"strings"
+
+	"app/internal/httpx"
+	"app/internal/i18n"
+	"app/static"
+)
+
+func staticPath(p string) string { return static.Path(p) }
+
+// NavLink is one entry of the storefront navigation (Label is an i18n key).
+type NavLink struct {
+	Label string
+	Href  string
+}
+
+var MainNav = []NavLink{
+	{Label: "nav.categories", Href: "/categories"},
+	{Label: "nav.products", Href: "/products"},
+	{Label: "nav.help", Href: "/help"},
+	{Label: "nav.about", Href: "/about"},
+}
+
+// AdminNav is the admin panel menu (English only).
+var AdminNav = []NavLink{
+	{Label: "Dashboard", Href: "/admin"},
+	{Label: "Orders", Href: "/admin/orders"},
+	{Label: "Callbacks", Href: "/admin/callbacks"},
+	{Label: "Products & stock", Href: "/admin/products"},
+	{Label: "Brands", Href: "/admin/t/brands"},
+	{Label: "Categories", Href: "/admin/t/categories"},
+	{Label: "Subcategories", Href: "/admin/t/subcategories"},
+	{Label: "Customers", Href: "/admin/customers"},
+	{Label: "Settings", Href: "/admin/settings"},
+}
+
+func IsAdminPath(p string) bool { return p == "/admin" || strings.HasPrefix(p, "/admin/") }
+
+templ Navbar() {
+	{{ vd := httpx.VD(ctx) }}
+	if IsAdminPath(vd.Path) && vd.User.IsAdmin() {
+		@adminNavbar()
+	} else {
+		@shopNavbar()
+	}
+}
+
+templ shopNavbar() {
+	{{ vd := httpx.VD(ctx) }}
+	<header class="border-b border-border bg-surface/90 backdrop-blur sticky top-0 z-40 no-print" x-data="navbar">
+		<nav class="max-w-6xl mx-auto px-3 sm:px-6 h-14 flex items-center gap-2 sm:gap-4" aria-label="Main">
+			<a href="/" class="flex items-center gap-2 font-bold text-lg tracking-tight text-brand-700 shrink-0">
+				if vd.Site.Logo != "" {
+					<img src="/logo" alt="" class="size-8 rounded object-contain" width="32" height="32"/>
+				} else {
+					<img src={ staticPath("img/logo.svg") } alt="" class="size-7" width="28" height="28"/>
+				}
+				<span>{ vd.AppName }</span>
+			</a>
+			<ul class="hidden lg:flex items-center gap-1 flex-1">
+				for _, l := range MainNav {
+					<li><a href={ l.Href } class={ "nav-link", templ.KV("nav-link-active", isActive(vd.Path, l.Href)) } aria-current={ current(vd.Path, l.Href) }>{ i18n.T(ctx, l.Label) }</a></li>
+				}
+			</ul>
+			<div class="ml-auto flex items-center gap-1">
+				if vd.Site.Phone != "" {
+					<a href={ templ.SafeURL(vd.Site.TelURL()) } class="btn btn-call hidden md:inline-flex">
+						@IconPhone()
+						<span>{ vd.Site.Phone }</span>
+					</a>
+				}
+				@LangMenu()
+				<a href="/cart" class="btn btn-ghost relative" aria-label={ i18n.T(ctx, "nav.cart") + " (" + strconv.Itoa(vd.CartCount) + ")" }>
+					@IconCart()
+					if vd.CartCount > 0 {
+						<span class="absolute -top-0.5 -right-0.5 min-w-5 h-5 px-1 rounded-full bg-accent-500 text-[0.7rem] font-bold grid place-items-center text-black" aria-hidden="true">{ strconv.Itoa(vd.CartCount) }</span>
+					}
+				</a>
+				if vd.User != nil {
+					<a href="/account" class="btn btn-ghost hidden lg:inline-flex">{ i18n.T(ctx, "nav.account") }</a>
+				} else {
+					<a href="/login" class="btn btn-ghost hidden lg:inline-flex">{ i18n.T(ctx, "nav.login") }</a>
+				}
+				<button type="button" class="btn btn-ghost lg:hidden" x-on:click="toggle" x-bind:aria-expanded="open" aria-controls="mobile-menu" aria-label={ i18n.T(ctx, "nav.menu") }>
+					@IconMenu()
+				</button>
+			</div>
+		</nav>
+		<div id="mobile-menu" class="lg:hidden border-t border-border" hidden x-bind:hidden="closed" x-on:keydown.escape.window="close">
+			<ul class="px-4 py-3 flex flex-col gap-1">
+				for _, l := range MainNav {
+					<li><a href={ l.Href } class="nav-link block text-base">{ i18n.T(ctx, l.Label) }</a></li>
+				}
+				if vd.User != nil {
+					<li><a href="/account" class="nav-link block text-base">{ i18n.T(ctx, "nav.account") }</a></li>
+					<li>
+						<form method="post" action="/logout"><button type="submit" class="nav-link w-full text-left text-base">{ i18n.T(ctx, "nav.logout") }</button></form>
+					</li>
+				} else {
+					<li><a href="/login" class="nav-link block text-base">{ i18n.T(ctx, "nav.login") }</a></li>
+				}
+			</ul>
+		</div>
+	</header>
+}
+
+// LangMenu is a native <details> dropdown: works without JavaScript.
+templ LangMenu() {
+	{{ vd := httpx.VD(ctx) }}
+	<details class="relative">
+		<summary class="btn btn-ghost list-none cursor-pointer" aria-label={ i18n.T(ctx, "nav.language") }>
+			@IconGlobe()
+			<span class="text-sm uppercase">{ vd.Lang }</span>
+		</summary>
+		<ul class="absolute right-0 mt-1 w-40 card p-1 shadow-lg z-50">
+			for _, l := range i18n.Langs {
+				<li><a href={ langURL(l.Code, vd.Path) } class={ "nav-link block", templ.KV("nav-link-active", l.Code == vd.Lang) } lang={ l.Code } hx-boost="false">{ l.Name }</a></li>
+			}
+		</ul>
+	</details>
+}
+
+// LangChooser is shown once, on the first visit, above the content (not a blocking pop-up).
+templ LangChooser() {
+	{{ vd := httpx.VD(ctx) }}
+	if !vd.LangChosen && !IsAdminPath(vd.Path) {
+		<section class="bg-brand-50 dark:bg-subtle border-b border-border no-print" aria-labelledby="lang-title">
+			<div class="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center gap-3">
+				<div class="flex-1">
+					<h2 id="lang-title" class="font-semibold">Choose your language · भाषा चुनें · भाषा निवडा</h2>
+					<p class="text-sm text-muted">{ i18n.T(ctx, "lang.sub") }</p>
+				</div>
+				<div class="grid grid-cols-3 gap-2">
+					for _, l := range i18n.Langs {
+						<a href={ langURL(l.Code, vd.Path) } class="btn btn-secondary btn-lg" lang={ l.Code } hx-boost="false">{ l.Name }</a>
+					}
+				</div>
+			</div>
+		</section>
+	}
+}
+
+// ContactBar is the sticky bottom bar on phones: call + WhatsApp always one tap away.
+templ ContactBar() {
+	{{ vd := httpx.VD(ctx) }}
+	if vd.Site.Phone != "" && !IsAdminPath(vd.Path) {
+		<div class="contact-bar no-print" role="region" aria-label={ i18n.T(ctx, "cta.call") }>
+			<a href={ templ.SafeURL(vd.Site.TelURL()) } class="btn btn-call btn-lg">
+				@IconPhone()
+				<span>{ i18n.T(ctx, "cta.call") }</span>
+			</a>
+			<a href={ templ.SafeURL(vd.Site.WhatsAppURL("")) } class="btn btn-wa btn-lg" target="_blank" rel="noopener">
+				@IconChat()
+				<span>{ i18n.T(ctx, "cta.whatsapp") }</span>
+			</a>
+		</div>
+	}
+}
+
+templ adminNavbar() {
+	{{ vd := httpx.VD(ctx) }}
+	<header class="border-b border-border bg-surface sticky top-0 z-40 no-print" x-data="navbar">
+		<nav class="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center gap-3" aria-label="Admin">
+			<a href="/admin" class="font-bold tracking-tight text-brand-700">{ vd.AppName } <span class="text-muted font-normal">admin</span></a>
+			<div class="ml-auto flex items-center gap-2">
+				<a href="/" class="btn btn-ghost" target="_blank" rel="noopener">View site</a>
+				<form method="post" action="/logout" class="hidden md:block"><button type="submit" class="btn btn-secondary">Sign out</button></form>
+				<button type="button" class="btn btn-ghost xl:hidden" x-on:click="toggle" x-bind:aria-expanded="open" aria-controls="admin-menu" aria-label="Open menu">
+					@IconMenu()
+				</button>
+			</div>
+		</nav>
+		<div class="hidden xl:block border-t border-border">
+			<ul class="max-w-7xl mx-auto px-3 sm:px-6 py-1 flex gap-1 overflow-x-auto">
+				for _, l := range AdminNav {
+					<li><a href={ l.Href } class={ "nav-link whitespace-nowrap", templ.KV("nav-link-active", adminActive(vd.Path, l.Href)) } aria-current={ adminCurrent(vd.Path, l.Href) }>{ l.Label }</a></li>
+				}
+			</ul>
+		</div>
+		<div id="admin-menu" class="xl:hidden border-t border-border" hidden x-bind:hidden="closed">
+			<ul class="px-4 py-3 grid grid-cols-2 gap-1">
+				for _, l := range AdminNav {
+					<li><a href={ l.Href } class={ "nav-link block", templ.KV("nav-link-active", adminActive(vd.Path, l.Href)) }>{ l.Label }</a></li>
+				}
+				<li><form method="post" action="/logout"><button type="submit" class="nav-link w-full text-left">Sign out</button></form></li>
+			</ul>
+		</div>
+	</header>
+}
+
+templ ThemeToggle() {
+	<button type="button" class="btn btn-ghost" x-data="theme" x-on:click="toggle" aria-label="Toggle dark mode">
+		<span class="dark:hidden">
+			@IconMoon()
+		</span>
+		<span class="hidden dark:inline">
+			@IconSun()
+		</span>
+	</button>
+}
+
+templ Footer() {
+	{{ vd := httpx.VD(ctx) }}
+	<footer class="border-t border-border mt-12 pb-20 md:pb-0 no-print">
+		if !IsAdminPath(vd.Path) {
+			<div class="max-w-6xl mx-auto px-4 sm:px-6 py-8 grid gap-6 sm:grid-cols-3 text-sm">
+				<div>
+					<p class="font-semibold text-base">{ vd.AppName }</p>
+					<p class="text-muted mt-1">{ i18n.T(ctx, "footer.tag") }</p>
+				</div>
+				<div class="flex flex-col gap-1">
+					if vd.Site.Phone != "" {
+						<a href={ templ.SafeURL(vd.Site.TelURL()) } class="font-semibold hover:underline">{ vd.Site.Phone }</a>
+					}
+					if vd.Site.Address != "" {
+						<p class="text-muted whitespace-pre-line">{ vd.Site.Address }</p>
+					}
+					if vd.Site.Opens != "" {
+						<p class="text-muted">{ i18n.T(ctx, "about.hours") }: { vd.Site.Opens }–{ vd.Site.Closes }</p>
+					}
+				</div>
+				<ul class="flex flex-wrap gap-x-4 gap-y-1 sm:justify-end content-start">
+					if vd.Site.Facebook != "" {
+						<li><a href={ templ.SafeURL(vd.Site.Facebook) } class="hover:underline" rel="noopener" target="_blank">Facebook</a></li>
+					}
+					if vd.Site.Instagram != "" {
+						<li><a href={ templ.SafeURL(vd.Site.Instagram) } class="hover:underline" rel="noopener" target="_blank">Instagram</a></li>
+					}
+					if vd.Site.YouTube != "" {
+						<li><a href={ templ.SafeURL(vd.Site.YouTube) } class="hover:underline" rel="noopener" target="_blank">YouTube</a></li>
+					}
+				</ul>
+			</div>
+		}
+		<div class="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row gap-3 justify-between text-sm text-muted border-t border-border">
+			<p>© { strconv.Itoa(vd.Year) } { vd.OrgName }</p>
+			<nav aria-label="Legal">
+				<ul class="flex flex-wrap gap-4 items-center">
+					<li><a href="/privacy" class="hover:text-fg">{ i18n.T(ctx, "legal.privacy") }</a></li>
+					<li><a href="/terms" class="hover:text-fg">{ i18n.T(ctx, "legal.terms") }</a></li>
+					<li><a href="/cookies" class="hover:text-fg">{ i18n.T(ctx, "legal.cookies") }</a></li>
+					<li><a href="/accessibility" class="hover:text-fg">{ i18n.T(ctx, "legal.access") }</a></li>
+					<li>
+						@ThemeToggle()
+					</li>
+				</ul>
+			</nav>
+		</div>
+	</footer>
+}
+
+// Breadcrumbs renders an accessible trail; pair with seo.Breadcrumbs JSON-LD.
+templ Breadcrumbs(crumbs [][2]string) {
+	<nav aria-label="Breadcrumb" class="text-sm text-muted mb-4">
+		<ol class="flex flex-wrap items-center gap-1">
+			for i, c := range crumbs {
+				<li class="flex items-center gap-1">
+					if i == len(crumbs)-1 {
+						<span aria-current="page" class="text-fg">{ c[0] }</span>
+					} else {
+						<a href={ c[1] } class="hover:text-fg">{ c[0] }</a>
+						<span aria-hidden="true">/</span>
+					}
+				</li>
+			}
+		</ol>
+	</nav>
+}
+
+func langURL(code, path string) templ.SafeURL {
+	return templ.SafeURL("/lang/" + code + "?next=" + url.QueryEscape(path))
+}
+
+func isActive(path, href string) bool {
+	return path == href || (href != "/" && len(path) > len(href) && path[:len(href)+1] == href+"/")
+}
+
+func current(path, href string) string {
+	if isActive(path, href) {
+		return "page"
+	}
+	return "false"
+}
+
+func adminActive(path, href string) bool {
+	if href == "/admin" {
+		return path == "/admin" || path == "/admin/"
+	}
+	return isActive(path, href)
+}
+
+func adminCurrent(path, href string) string {
+	if adminActive(path, href) {
+		return "page"
+	}
+	return "false"
+}

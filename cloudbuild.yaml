@@ -1,0 +1,41 @@
+# Build the image and deploy it to Cloud Run (used by `make deploy`).
+#   gcloud builds submit --config cloudbuild.yaml --substitutions=_REGION=asia-southeast1
+# Free tier: Cloud Build 2,500 build-minutes/month (e2-standard-2), Artifact Registry 0.5 GB.
+# Setup steps and the reasoning for each flag: docs/hosting.md.
+substitutions:
+  _REGION: asia-southeast1        # Singapore: same region as the Neon database (lowest latency)
+  _SERVICE: shop
+  _REPO: app
+options:
+  logging: CLOUD_LOGGING_ONLY
+steps:
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    env: ["DOCKER_BUILDKIT=1"]    # the Dockerfile uses BuildKit cache mounts
+    args: ["build", "--target", "runtime", "-t", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}:$BUILD_ID", "."]
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    args: ["push", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}:$BUILD_ID"]
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - ${_SERVICE}
+      - --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/${_SERVICE}:$BUILD_ID
+      - --region=${_REGION}
+      - --service-account=shop-run@$PROJECT_ID.iam.gserviceaccount.com
+      - --allow-unauthenticated
+      - --port=8080
+      - --cpu=1
+      - --memory=1Gi               # libvips/ffmpeg need headroom for large phone photos
+      - --min-instances=0          # scale to zero: pay nothing when nobody visits
+      - --max-instances=2          # hard cost ceiling
+      - --concurrency=80
+      - --cpu-throttling           # request-based billing (cheapest); images are processed inline
+      - --cpu-boost                # faster cold starts at no extra cost
+      - --timeout=120
+      - --execution-environment=gen2
+      - --env-vars-file=deploy/cloudrun.env.yaml
+      - --set-secrets=DATABASE_URL=DATABASE_URL:latest,JWT_SECRET=JWT_SECRET:latest,BLIND_INDEX_KEY=BLIND_INDEX_KEY:latest,ENCRYPTION_KEYS=ENCRYPTION_KEYS:latest,S3_SECRET_KEY=S3_SECRET_KEY:latest,ORIGIN_SECRET=ORIGIN_SECRET:latest,ADMIN_PASSWORD=ADMIN_PASSWORD:latest,MSG91_AUTH_KEY=MSG91_AUTH_KEY:latest
