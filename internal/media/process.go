@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -44,10 +45,11 @@ type Result struct {
 }
 
 type Processor struct {
-	Opt     Options
-	ffmpeg  string
-	ffprobe string
-	vips    string
+	Opt        Options
+	ffmpeg     string
+	ffprobe    string
+	vips       string
+	vipsheader string
 }
 
 // NewProcessor finds the tools on PATH. Missing tools degrade gracefully:
@@ -69,6 +71,7 @@ func NewProcessor(o Options) *Processor {
 	p.ffmpeg, _ = exec.LookPath("ffmpeg")
 	p.ffprobe, _ = exec.LookPath("ffprobe")
 	p.vips, _ = exec.LookPath("vips")
+	p.vipsheader, _ = exec.LookPath("vipsheader")
 	return p
 }
 
@@ -222,7 +225,7 @@ func gzipFile(src, dst string) error {
 
 func (p *Processor) probe(ctx context.Context, path string) (w, h int, dur float64) {
 	if p.ffprobe == "" {
-		return 0, 0, 0
+		return p.vipsProbe(ctx, path)
 	}
 	out, err := exec.CommandContext(ctx, p.ffprobe, "-v", "error", "-print_format", "json",
 		"-show_entries", "stream=width,height:format=duration", path).Output()
@@ -268,4 +271,23 @@ func size(path string) int64 {
 		return st.Size()
 	}
 	return 0
+}
+
+// vipsProbe reads image dimensions with vipsheader (vips-tools) when ffprobe
+// is not installed, e.g. the image-only production container.
+func (p *Processor) vipsProbe(ctx context.Context, path string) (w, h int, dur float64) {
+	if p.vipsheader == "" {
+		return 0, 0, 0
+	}
+	out, err := exec.CommandContext(ctx, p.vipsheader, "-f", "width", path).Output()
+	if err != nil {
+		return 0, 0, 0
+	}
+	w, _ = strconv.Atoi(strings.TrimSpace(string(out)))
+	out, err = exec.CommandContext(ctx, p.vipsheader, "-f", "height", path).Output()
+	if err != nil {
+		return 0, 0, 0
+	}
+	h, _ = strconv.Atoi(strings.TrimSpace(string(out)))
+	return w, h, 0
 }

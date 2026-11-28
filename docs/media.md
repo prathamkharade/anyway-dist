@@ -15,7 +15,7 @@ Plus: per-user de-duplication (same file twice = stored once), originals deleted
 or 15-minute presigned URLs.
 
 ## Tools
-The Docker image includes **ffmpeg** and **libvips** (`vips` CLI). Without them (e.g. dev on a machine without
+The Docker image includes **libvips** (`vips`/`vipsheader` CLI) only; ffmpeg was dropped to keep the image small, so video/audio are stored as uploaded. Add `ffmpeg` to the runtime stage if you need video compression. Without them (e.g. dev on a machine without
 ffmpeg) files are stored uncompressed – still safe. `apt install ffmpeg libvips-tools` in WSL for full dev parity.
 
 ## Using media in a feature

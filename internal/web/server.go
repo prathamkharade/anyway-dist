@@ -92,7 +92,9 @@ func (s *Server) routes() {
 
 	// Static assets first: no auth, no DB, cached for a year (URLs are fingerprinted).
 	app.Get("/static*", static.New("", static.Config{FS: staticfs.FS, MaxAge: 31536000}))
-	app.Get("/healthz", func(c fiber.Ctx) error { return c.SendString("ok") })
+	health := func(c fiber.Ctx) error { return c.SendString("ok") }
+	app.Get("/healthz", health)
+	app.Get("/health", health) // Cloud Run reserves paths ending in "z" on run.app URLs
 	app.Get("/readyz", s.ready)
 
 	app.Use(requestid.New())
@@ -155,7 +157,7 @@ func (s *Server) routes() {
 // stops people bypassing the CDN/WAF via the *.run.app URL and spoofing CF-Connecting-IP.
 // Health checks stay open for uptime monitors.
 func (s *Server) originGuard(c fiber.Ctx) error {
-	if s.cfg.OriginSecret == "" || c.Path() == "/healthz" {
+	if s.cfg.OriginSecret == "" || c.Path() == "/healthz" || c.Path() == "/health" {
 		return c.Next()
 	}
 	got := c.Get("X-Origin-Secret")

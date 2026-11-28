@@ -120,11 +120,13 @@ encrypted phone number / name / address in the database is lost with them. They 
 To change a secret later: `printf '%s' 'new' | gcloud secrets versions add NAME --data-file=-` then `make deploy`.
 
 ### C3. Settings and first deploy
-1. Edit `deploy/cloudrun.env.yaml`: your domain in `BASE_URL`, `ORG_EMAIL`, `MAIL_FROM`; R2 `S3_ENDPOINT`,
+1. Copy `deploy/cloudrun.env.yaml` to `deploy/cloudrun.env.prod.yaml` (git-ignored, so account IDs and
+   emails never reach a public repo; Cloud Build still uploads it) and edit the copy: your domain in `BASE_URL`, `ORG_EMAIL`, `MAIL_FROM`; R2 `S3_ENDPOINT`,
    `S3_ACCESS_KEY`, `S3_PUBLIC_URL`. (No secrets in this file.)
 2. Deploy (≈ 3–5 min): `make deploy` – or without make:
    `gcloud builds submit --config cloudbuild.yaml --substitutions=_REGION=asia-southeast1`
-3. The command prints a URL `https://shop-xxxx.a.run.app`. Check `https://shop-xxxx.a.run.app/healthz` → `ok`.
+3. The command prints a URL `https://shop-xxxx.a.run.app`. Check `https://shop-xxxx.a.run.app/health` → `ok` (not `/healthz`: Cloud Run reserves paths ending in `z`).
+   No URL printed? `gcloud run services describe shop --region asia-southeast1 --format='value(status.url)'`.
    Every other path answers **403** – correct: `ORIGIN_SECRET` only lets Cloudflare in. Finish part D to see
    the site.
 4. Logs: `make logs-prod` or Console → Cloud Run → shop → Logs. Migrations run automatically on start; the admin
@@ -190,8 +192,8 @@ When the certificate is ready, switch the A/AAAA records to **Proxied (orange)**
 - `https://example.in` loads, padlock OK; `http://example.in` and `https://www.example.in` redirect.
 - `https://shop-xxxx.a.run.app/` → 403 (bypass blocked).
 - securityheaders.com and ssllabs.com/ssltest → A / A+.
-- Free uptime monitor (UptimeRobot / Better Stack) on `https://example.in/healthz` every 5 minutes is fine
-  (keeps nothing awake: `/healthz` touches no database).
+- Free uptime monitor (UptimeRobot / Better Stack) on `https://example.in/health` every 5 minutes is fine
+  (keeps nothing awake: `/health` touches no database).
 
 ## Backups and restore
 - Add the repository secrets listed at the top of `.github/workflows/backup.yml`; run it once by hand

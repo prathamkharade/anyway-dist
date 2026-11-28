@@ -25,3 +25,6 @@ coverage.out
 .DS_Store
 Thumbs.db
 .claude/settings.local.json
+
+# real production settings (account IDs, emails) - template: deploy/cloudrun.env.yaml
+deploy/cloudrun.env.prod.yaml

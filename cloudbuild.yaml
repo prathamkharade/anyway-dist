@@ -6,6 +6,7 @@ substitutions:
   _REGION: asia-southeast1        # Singapore: same region as the Neon database (lowest latency)
   _SERVICE: shop
   _REPO: app
+  _ENV_FILE: deploy/cloudrun.env.prod.yaml   # git-ignored copy of deploy/cloudrun.env.yaml with real values
 options:
   logging: CLOUD_LOGGING_ONLY
 steps:
@@ -29,7 +30,7 @@ steps:
       - --allow-unauthenticated
       - --port=8080
       - --cpu=1
-      - --memory=1Gi               # libvips/ffmpeg need headroom for large phone photos
+      - --memory=512Mi             # vips thumbnail shrinks on load; 512Mi doubles free-tier GiB-seconds
       - --min-instances=0          # scale to zero: pay nothing when nobody visits
       - --max-instances=2          # hard cost ceiling
       - --concurrency=80
@@ -37,5 +38,5 @@ steps:
       - --cpu-boost                # faster cold starts at no extra cost
       - --timeout=120
       - --execution-environment=gen2
-      - --env-vars-file=deploy/cloudrun.env.yaml
+      - --env-vars-file=${_ENV_FILE}
       - --set-secrets=DATABASE_URL=DATABASE_URL:latest,JWT_SECRET=JWT_SECRET:latest,BLIND_INDEX_KEY=BLIND_INDEX_KEY:latest,ENCRYPTION_KEYS=ENCRYPTION_KEYS:latest,S3_SECRET_KEY=S3_SECRET_KEY:latest,ORIGIN_SECRET=ORIGIN_SECRET:latest,ADMIN_PASSWORD=ADMIN_PASSWORD:latest,MSG91_AUTH_KEY=MSG91_AUTH_KEY:latest
