@@ -49,6 +49,9 @@ toasts, theme).
 ## Background jobs
 `jobs` table + `FOR UPDATE SKIP LOCKED`; payload AES-encrypted and wiped on success; retries with exponential
 backoff (30 s → 6 h, 8 attempts); handlers must be idempotent. Periodic tasks via `queue.Every`.
+Idle workers do not poll: they sleep until `Enqueue` wakes them or the next job is due, so Neon can scale to zero.
+After committing a transaction that used `EnqueueTx`, call `queue.Wake()`. A separate `worker` process cannot be
+woken by `web`, so it checks every 5 s.
 
 ## Media pipeline
 Upload → stream to temp file (size limit, SHA-256) → sniff magic bytes → block executables → per-owner dedupe →

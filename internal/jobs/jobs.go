@@ -38,6 +38,8 @@ type Queue struct {
 	handlers map[string]Handler
 	inline   map[string]bool
 	periodic []periodic
+	wake     chan struct{} // buffered(1): "there may be a new job"
+	maxIdle  time.Duration
 }
 
 type periodic struct {
@@ -47,7 +49,23 @@ type periodic struct {
 }
 
 func New(pool *pgxpool.Pool, keys *security.Keyring, log *slog.Logger) *Queue {
-	return &Queue{pool: pool, keys: keys, log: log, handlers: map[string]Handler{}}
+	return &Queue{pool: pool, keys: keys, log: log, handlers: map[string]Handler{},
+		wake: make(chan struct{}, 1), maxIdle: 5 * time.Second}
+}
+
+// SetMaxIdle sets the longest an idle worker sleeps before checking the table again.
+// The short default finds jobs added by another process. When web and worker share one
+// process, Enqueue wakes the worker directly, so a long value is safe – and needed for
+// Neon to scale to zero (every query restarts its 5-minute idle timer). Call before Run.
+func (q *Queue) SetMaxIdle(d time.Duration) { q.maxIdle = d }
+
+// Wake makes an idle worker check for jobs now. Enqueue does this itself; call it
+// after committing a transaction that used EnqueueTx.
+func (q *Queue) Wake() {
+	select {
+	case q.wake <- struct{}{}:
+	default: // a wake-up is already pending
+	}
 }
 
 func (q *Queue) Register(kind string, h Handler) {
@@ -70,7 +88,11 @@ func (q *Queue) EnqueueAt(ctx context.Context, kind string, payload any, at time
 	if q.runInline(ctx, kind, payload, at) {
 		return nil
 	}
-	return q.EnqueueTx(ctx, q.pool, kind, payload, at)
+	if err := q.EnqueueTx(ctx, q.pool, kind, payload, at); err != nil {
+		return err
+	}
+	q.Wake()
+	return nil
 }
 
 // RunInline makes Enqueue run these job kinds immediately, inside the caller's request, and
@@ -115,7 +137,8 @@ type Execer interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 }
 
-// EnqueueTx enqueues using the given pool or transaction.
+// EnqueueTx enqueues using the given pool or transaction. Call Wake after the commit:
+// before it, the worker cannot see the job yet.
 func (q *Queue) EnqueueTx(ctx context.Context, db Execer, kind string, payload any, at time.Time) error {
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -130,7 +153,7 @@ func (q *Queue) EnqueueTx(ctx context.Context, db Execer, kind string, payload a
 }
 
 // Run processes jobs until ctx is cancelled. concurrency goroutines poll the
-// table; an idle poll costs one cheap indexed query.
+// table when woken, when a job falls due, and at least every maxIdle.
 func (q *Queue) Run(ctx context.Context, concurrency int) {
 	if concurrency < 1 {
 		concurrency = 1
@@ -166,24 +189,61 @@ func (q *Queue) Run(ctx context.Context, concurrency int) {
 }
 
 func (q *Queue) loop(ctx context.Context) {
-	idle := 500 * time.Millisecond
+	runLoop(ctx, q.wake, q.maxIdle, q.runOne, q.nextDue, q.log)
+}
+
+// runLoop drains all due jobs, then sleeps until the next one is due, a wake-up
+// arrives or maxIdle passes – whichever is first. No queries run while it sleeps.
+func runLoop(ctx context.Context, wake <-chan struct{}, maxIdle time.Duration,
+	runOne func(context.Context) (bool, error), nextDue func(context.Context) (time.Duration, bool, error), log *slog.Logger) {
+	const minIdle = time.Second // due but not claimable (another worker has it): don't spin
+	retry := minIdle
 	for ctx.Err() == nil {
-		worked, err := q.runOne(ctx)
-		if err != nil && ctx.Err() == nil {
-			q.log.Error("job poll failed", "err", err)
-		}
-		if worked {
-			idle = 50 * time.Millisecond
+		worked, err := runOne(ctx)
+		if worked && err == nil {
+			retry = minIdle
 			continue
 		}
+		idle := maxIdle
+		if err == nil {
+			var due time.Duration
+			var ok bool
+			if due, ok, err = nextDue(ctx); ok {
+				idle = min(max(due, minIdle), maxIdle)
+			}
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			log.Error("job poll failed", "err", err)
+			idle = retry
+			retry = min(retry*2, time.Minute)
+		} else {
+			retry = minIdle
+		}
+		t := time.NewTimer(idle + rand.N(250*time.Millisecond))
 		select {
 		case <-ctx.Done():
-		case <-time.After(idle + time.Duration(rand.Int64N(int64(250*time.Millisecond)))):
+		case <-wake:
+		case <-t.C:
 		}
-		if idle < 5*time.Second {
-			idle *= 2 // back off when idle: near-zero DB load at night
-		}
+		t.Stop()
 	}
+}
+
+// nextDue returns how long until the next unfinished job can be claimed (a later
+// run_at, a retry, or the expiring lease of a crashed worker). ok is false when there is none.
+func (q *Queue) nextDue(ctx context.Context) (d time.Duration, ok bool, err error) {
+	var secs *float64
+	err = q.pool.QueryRow(ctx, `
+		SELECT extract(epoch FROM min(greatest(run_at, locked_until)) - now())::float8
+		FROM jobs WHERE done_at IS NULL AND attempts < max_attempts`).Scan(&secs)
+	if err != nil || secs == nil {
+		return 0, false, err
+	}
+	// clamp before converting: a far-future job must not overflow Duration
+	return time.Duration(min(max(*secs, 0), 86400) * float64(time.Second)), true, nil
 }
 
 // runOne claims one due job by leasing it (locked_until), runs it outside the
@@ -212,6 +272,8 @@ func (q *Queue) runOne(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+
+	q.Wake() // one wake-up may stand for several jobs: let another idle worker look too
 
 	q.mu.RLock()
 	h := q.handlers[kind]

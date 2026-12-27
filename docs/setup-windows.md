@@ -40,7 +40,7 @@ Systemd is on by default in current WSL Ubuntu, so Docker starts automatically. 
 
 Go (latest stable from go.dev/dl, e.g. 1.27.x):
 ```bash
-GO=go1.27.4   # check https://go.dev/dl for the newest
+GO=go1.27.5   # check https://go.dev/dl for the newest
 curl -fsSL https://go.dev/dl/$GO.linux-amd64.tar.gz | sudo tar -C /usr/local -xz
 echo 'export PATH=$PATH:/usr/local/go/bin:$HOME/go/bin' >> ~/.bashrc && source ~/.bashrc
 go version

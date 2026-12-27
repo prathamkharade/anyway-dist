@@ -90,6 +90,9 @@ func run(cmd string) error {
 		return err
 	}
 	queue := jobs.New(pool, keys, log)
+	if cmd == "all" {
+		queue.SetMaxIdle(time.Hour) // jobs are added in this process and wake the worker; lets Neon sleep
+	}
 
 	// Notifications: providers come from config only.
 	mailer := &notify.SMTPMailer{Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser, Pass: cfg.SMTPPass, TLS: cfg.SMTPTLS, From: cfg.MailFrom}

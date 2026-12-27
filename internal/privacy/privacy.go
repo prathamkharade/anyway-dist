@@ -140,7 +140,11 @@ func (s *Service) Delete(ctx context.Context, userID, ip string) error {
 		return err
 	}
 	audit.Log(ctx, tx, "", "privacy.account_deleted", "", map[string]any{"files": len(keys)}, ip)
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.queue.Wake()
+	return nil
 }
 
 // Retention runs periodically (see cmd/app wiring).
